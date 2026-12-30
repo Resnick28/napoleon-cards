@@ -308,15 +308,19 @@ function run(data,origin=publicId){
  catch(e){return {error:e.message}}
 }
 function send(msg){socket.send(JSON.stringify(msg))}
-function transmit(to,body){
+function seal(to,body){
  const n=nacl.randomBytes(24)
  const box=nacl.box(new TextEncoder().encode(JSON.stringify(body)),n,bytes(to),identity.secretKey)
- send({from:publicId,to,n:encode(n),box:encode(box)})
+ return {from:publicId,to,n:encode(n),box:encode(box)}
 }
+function transmit(to,body){send(seal(to,body))}
 const recent=new Set()
 function receive(event){
  try{
- const m=JSON.parse(event.data).message
+ const message=JSON.parse(event.data).message
+ const batch=Array.isArray(message?.audio)
+ const m=batch?message.audio.slice(0,5).find(item=>item?.to===publicId):message
+ if(batch&&(!m||!request.acceptVoice?.(m.from)))return
  if(!m||m.to!==publicId||typeof m.from!=='string'||m.from.length!==44){
  if(hostCode&&typeof m?.hello==='string'&&m.hello.length===44)send({welcome:publicId,guest:m.hello})
  if(!hostCode&&discovery&&m?.guest===publicId&&bytes(m.welcome).length===32)discovery(m.welcome)
@@ -330,7 +334,7 @@ function receive(event){
   if(request.acceptVoice?.(m.from))request.onVoice?.(m.from,signal)
   return
  }
- if(!hostCode&&m.from!==server)return
+ if(batch||(!hostCode&&m.from!==server))return
  if(hostCode){
  if(!Number.isFinite(at)||Math.abs(Date.now()-at)>300000||recent.has(id)||typeof id!=='string'||!['join','poll','ask','answer','claim','take','leave','chat'].includes(data?.op))return
  recent.add(id)
@@ -411,6 +415,12 @@ const request=async data=>{
 }
 request.sendVoice=(to,signal)=>{
  if(socket?.readyState===1&&to!==publicId)transmit(to,{signal})
+}
+// Batch at most five individually encrypted frames into a single socket write.
+// Discard stale audio rather than delaying game actions on a congested socket.
+request.sendAudio=frames=>{
+ if(!frames.length||socket?.readyState!==1||socket.bufferedAmount>24000)return
+ send({audio:frames.map(({to,signal})=>seal(to,{signal}))})
 }
 return request
 })()

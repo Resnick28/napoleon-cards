@@ -1,4 +1,4 @@
-// The room carries presence and signaling only. Each pair exchanges audio directly.
+// Prefer direct audio. A pair that cannot connect can use encrypted room messages.
 function setupVoice(request,poll){
  const tools=document.createElement('div'),panel=document.createElement('aside')
  const svg=path=>`<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`
@@ -44,7 +44,7 @@ function setupVoice(request,poll){
   toggle.setAttribute('aria-label',toggle.title)
   q('Info').textContent=stream
    ? n===1?'You’re the first here. Friends can join from Voice.':'Everyone in voice can hear you when your mic is on.'
-   :'Talk to both teams. Direct audio can reveal your network address to other participants. Join only with people you trust.'
+   :'Talk to both teams. Direct audio can reveal your network address to other players. If it fails, voice uses the encrypted room relay.'
   join.hidden=!!stream
   join.disabled=joining
   join.textContent=joining?'Waiting for microphone…':'Join voice'
@@ -57,16 +57,21 @@ function setupVoice(request,poll){
    mute.textContent=on?'Mute':'Unmute'
    mic.innerHTML=svg(on?'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0zM5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6':'M2 2l20 20M10 3a3 3 0 0 1 5 2v5M9 9v2a3 3 0 0 0 4 3M5 10v1a7 7 0 0 0 11 6M19 10v1l-.5 3M12 18v4M9 22h6')
   }
-  q('Play').hidden=![...peers.values()].some(p=>p.blocked)
-  if(stream)note.textContent=[...peers.values()].some(p=>p.retry)?'Some players can’t connect directly. We’ll keep trying. Text chat is still available.':''
+  q('Play').hidden=![...peers.values()].some(p=>p.blocked)&&!(relays.size&&context?.state==='suspended')
+  const unavailable=link=>link&&(link.failed||(!link.ready&&Date.now()-link.started>7000))
+  if(stream)note.textContent=[...relays.values()].some(unavailable)
+   ?'Voice unavailable for some players. Both players should refresh the game and join voice again.'
+   :[...relays.values()].some(link=>link.ready)?'Relay uses encrypted audio with a slight delay.':''
   list.replaceChildren()
   for(const m of people){
    const p=peers.get(m.id),row=document.createElement('div'),name=document.createElement('span'),status=document.createElement('small')
    row.dataset.seat=m.seat
    name.textContent=m.name+(m.local?' (you)':'')
-   status.textContent=stream&&!m.local&&p?.pc.connectionState!=='connected'
-    ? p?.retry?'Retrying…':'Connecting…'
-    : m.muted?'Muted':m.local?'Mic on':stream?'Connected':'In voice'
+   const link=relays.get(m.id)
+   if(!stream||m.local)status.textContent=m.muted?'Muted':m.local?'Mic on':'In voice'
+   else if(unavailable(link))status.textContent='Unavailable'
+   else if(link?.ready||p?.pc.connectionState==='connected')status.textContent=m.muted?'Muted':link?'Relay':'Connected'
+   else status.textContent=link?'Switching…':'Connecting…'
    row.append(name,status)
    list.append(row)
   }
@@ -88,7 +93,7 @@ function setupVoice(request,poll){
  function highlight(){
   const speaking=new Set()
   if(track()?.enabled&&localMeter?.speaking())speaking.add(self.seat)
-  for(const m of members)if(m&&!m.muted&&peers.get(m.id)?.meter?.speaking())speaking.add(m.seat)
+  for(const m of members)if(m&&!m.muted&&(peers.get(m.id)?.meter?.speaking()||relays.get(m.id)?.until>Date.now()))speaking.add(m.seat)
   mic.classList.toggle('speaking',speaking.has(self?.seat))
   const rows=document.querySelectorAll('.lobby .panel .row')
   for(let i=0;i<6;i++){
@@ -114,6 +119,9 @@ function setupVoice(request,poll){
   clearInterval(meterTimer)
   clearTimeout(watchdog)
   for(const id of peers.keys())drop(id)
+  for(const id of relays.keys())removeRelay(id)
+  waiting.clear()
+  loading=null
   stream?.getTracks().forEach(t=>t.stop())
   localMeter?.stop()
   context?.close()
@@ -162,6 +170,7 @@ function setupVoice(request,poll){
  mic.onclick=mute.onclick=()=>{
   if(!stream)return
   track().enabled=!track().enabled
+  if(track().enabled&&context)for(const link of relays.values())link.sendAfter=context.currentTime+.12
   paint()
   poll()
  }
@@ -178,10 +187,104 @@ function setupVoice(request,poll){
   context?.resume()
   for(const p of peers.values())if(p.blocked)play(p)
  }
- function connect(m,token,retry=false){
+ // Fallback is negotiated separately for each pair. Both sides must confirm
+ // their current microphone session before any samples leave this browser.
+ const relays=new Map(),waiting=new Map()
+ let capture,loading,sequence=0
+ function removeRelay(id){
+  const link=relays.get(id)
+  if(!link)return
+  link.output?.disconnect()
+  relays.delete(id)
+  if(!relays.size&&capture){
+   capture.source.disconnect()
+   capture.node.port.close()
+   capture.node.disconnect()
+   capture=null
+  }
+ }
+ async function prepareCapture(){
+  if(capture)return
+  if(!context?.audioWorklet)throw Error('Audio worklets unavailable')
+  const ctx=context
+  loading??=ctx.audioWorklet.addModule('voice-capture.js?v=12')
+  await loading
+  if(context!==ctx||capture||!relays.size)return
+  const node=new AudioWorkletNode(ctx,'voice-capture',{numberOfOutputs:0,channelCount:1})
+  const source=ctx.createMediaStreamSource(stream)
+  capture={source,node}
+  let last=-Infinity
+  node.port.onmessage=({data:{samples,time}})=>{
+   const now=performance.now()
+   if(capture?.node!==node||!track()?.enabled||ctx.currentTime-time>.25||now-last<80)return
+   last=now
+   const audio=btoa(String.fromCharCode(...samples)),seq=++sequence
+   const frames=[]
+   for(const [dst,link] of relays){
+    if(!link.ready||time<link.sendAfter)continue
+    frames.push({to:link.origin,signal:{src:session,dst,relay:'audio',audio,seq}})
+   }
+   request.sendAudio(frames)
+  }
+  source.connect(node)
+ }
+ function hello(id,link,kind){
+  link.lastHello=Date.now()
+  request.sendVoice(link.origin,{src:session,dst:id,relay:kind})
+ }
+ async function useRelay(m,kind){
+  let link=relays.get(m.id)
+  if(!link){
+   drop(m.id)
+   waiting.delete(m.id)
+   link={origin:m.origin,started:Date.now(),until:0,lastSeq:0}
+   relays.set(m.id,link)
+  }
+  if(link.failed)return
+  try{
+   await prepareCapture()
+   if(relays.get(m.id)!==link)return
+   if(!link.output){
+    link.output=context.createGain()
+    link.output.connect(context.destination)
+   }
+   if(kind&&!link.ready){
+    link.ready=true
+    link.sendAfter=context.currentTime+.12
+   }
+   if(kind==='hello')hello(m.id,link,'ack')
+   else if(!link.ready&&(!link.lastHello||Date.now()-link.lastHello>2500))hello(m.id,link,'hello')
+  }catch{link.failed=true}
+  paint()
+ }
+ function receiveAudio(id,audio,seq){
+  const link=relays.get(id)
+  if(!link?.ready||typeof audio!=='string'||audio.length!==1280||!Number.isSafeInteger(seq)||seq<=link.lastSeq)return
+  const now=context.currentTime
+  if(context.state!=='running'||link.next>now+.4)return
+  let bytes
+  try{bytes=atob(audio)}catch{return}
+  if(bytes.length!==960)return
+  link.lastSeq=seq
+  const buffer=context.createBuffer(1,960,8000),data=buffer.getChannelData(0)
+  for(let i=0;i<960;i++){
+   const code=~bytes.charCodeAt(i)
+   const magnitude=(((code&15)*8+132)<<((code>>4)&7))-132
+   data[i]=(code&128?-magnitude:magnitude)/32768
+  }
+  const player=context.createBufferSource()
+  player.buffer=buffer
+  player.connect(link.output)
+  // Leave a little room for jitter and cap the queue to avoid stale speech.
+  const start=link.next>now?link.next:now+.09
+  player.start(start)
+  link.next=start+buffer.duration
+  if(data.some(v=>Math.abs(v)>.02))link.until=Date.now()+1000*(link.next-now)+200
+ }
+ function connect(m,token){
   drop(m.id)
   const pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]})
-  const p={pc,token,retry,since:Date.now(),audio:new Audio()}
+  const p={pc,token,audio:new Audio()}
   peers.set(m.id,p)
   pc.ontrack=({track})=>{
    if(track.kind!=='audio'||peers.get(m.id)!==p)return
@@ -191,8 +294,9 @@ function setupVoice(request,poll){
    play(p)
   }
   pc.onconnectionstatechange=()=>{
-   if(pc.connectionState==='connected')p.retry=false
-   if(pc.connectionState==='disconnected')p.since=Date.now()
+   if(pc.connectionState==='connected')waiting.delete(m.id)
+   if(pc.connectionState==='disconnected')waiting.set(m.id,Date.now()+4500)
+   if(pc.connectionState==='failed')waiting.set(m.id,0)
    paint()
   }
   pc.addTrack(track(),stream)
@@ -209,9 +313,12 @@ function setupVoice(request,poll){
   if(peers.get(m.id)===p)request.sendVoice(m.origin,{src:session,dst:m.id,token,description:pc.localDescription.toJSON()})
  }
  request.acceptVoice=from=>!!stream&&members.some(m=>m?.origin===from&&m.seat!==self.seat)
- request.onVoice=async(from,{src,dst,token,description})=>{
+ request.onVoice=async(from,{src,dst,token,description,relay,audio,seq})=>{
   const m=members.find(m=>m?.origin===from&&m.id===src)
-  if(!stream||dst!==session||!m||m.seat===self.seat||typeof token!=='string'||token.length!==36)return
+  if(!stream||dst!==session||!m||m.seat===self.seat)return
+  if(relay==='hello'||relay==='ack')return useRelay(m,relay)
+  if(relay==='audio')return receiveAudio(src,audio,seq)
+  if(relays.has(src)||typeof token!=='string'||token.length!==36)return
   const sdp=description?.sdp
   if(typeof sdp!=='string'||sdp.length>32000||sdp.match(/^m=\w+/gm)?.join()!=='m=audio')return
   let p=peers.get(src)
@@ -219,11 +326,11 @@ function setupVoice(request,poll){
    if(session<src){
     if(description.type==='answer'&&p?.token===token&&p.pc.signalingState==='have-local-offer')await p.pc.setRemoteDescription(description)
    }else if(description.type==='offer'&&p?.token!==token){
-    p=connect(m,token,!!p)
+    p=connect(m,token)
     await p.pc.setRemoteDescription(description)
     if(peers.get(src)===p)await describe(m,p)
    }
-  }catch{if(peers.get(src)===p)drop(src)}
+  }catch{if(peers.get(src)===p&&stream)useRelay(m)}
  }
  function sync(state,voices){
   if(state.practice||!Array.isArray(voices)){
@@ -235,19 +342,27 @@ function setupVoice(request,poll){
   members=voices.map((v,seat)=>v&&({...v,seat,name:state.ps[seat].name}))
   if(stream||joining)watch()
   if(stream){
-   for(const id of peers.keys())if(!members.some(m=>m?.id===id))drop(id)
-   // One offerer per pair, including when two people join simultaneously.
-   for(const m of members){
-    if(!m||m.seat===self.seat||session>=m.id)continue
-    const p=peers.get(m.id)
-    if(p&&(p.pc.connectionState==='connected'||Date.now()-p.since<13000))continue
+   const remote=members.filter(m=>m&&m.seat!==self.seat)
+   for(const id of peers.keys())if(!remote.some(m=>m.id===id))drop(id)
+   for(const id of waiting.keys())if(!remote.some(m=>m.id===id))waiting.delete(id)
+   for(const id of relays.keys())if(!remote.some(m=>m.id===id))removeRelay(id)
+   for(const m of remote){
+    const p=peers.get(m.id),link=relays.get(m.id)
+    if(link){
+     if(!link.ready&&!link.failed&&Date.now()-link.started<10000)useRelay(m)
+     continue
+    }
+    if(p?.pc.connectionState==='connected')continue
+    // Both sides have a deadline, including a receiver that never got an offer.
+    if(!waiting.has(m.id))waiting.set(m.id,Date.now()+9500)
+    if(Date.now()>=waiting.get(m.id)){useRelay(m);continue}
+    if(p||session>=m.id)continue
     let next
-    try{next=connect(m,crypto.randomUUID(),!!p)}
-    catch{stop('Your browser could not start a voice connection. Try joining again.');return}
-    // Allow a poll for the other browser to learn our session before signaling.
+    try{next=connect(m,crypto.randomUUID())}
+    catch{useRelay(m);continue}
     setTimeout(()=>{
-     if(peers.get(m.id)===next)describe(m,next).catch(()=>{if(peers.get(m.id)===next)drop(m.id)})
-    },p?0:1350)
+     if(peers.get(m.id)===next)describe(m,next).catch(()=>{if(peers.get(m.id)===next)useRelay(m)})
+    },1350)
    }
   }
   paint()
