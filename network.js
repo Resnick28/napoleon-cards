@@ -13,14 +13,38 @@ function player(name,bot=false){
 }
 const BOT_PAUSE=4500, BOT_CONFIRM=4000
 function clock(r){
+ if(r.collecting){
+  r.next=r.collecting
+  r.deadline=null
+  return
+ }
+ if(r.offer){
+  r.next=Date.now()+BOT_PAUSE+randomInt(2001)
+  r.deadline=r.limit?Date.now()+1000*r.limit:null
+  return
+ }
  const actor=r.pending?.j??r.turn
  r.next=Date.now()+(r.pending?BOT_CONFIRM:BOT_PAUSE)
  r.deadline=r.phase==='play'&&r.limit&&!r.ps[actor].bot?Date.now()+1000*r.limit:null
 }
 function log(r,s){r.log=[s,...r.log].slice(0,12);clock(r)}
+function takeTurn(r,i,id,timed=false){
+ check(r.offer&&r.offer.id===id&&!r.collecting,'That turn has already been taken.')
+ check(r.offer.seats.includes(i)&&r.ps[i].hand.length,'This turn belongs to the scoring team.')
+ r.offer=null
+ r.turn=i
+ log(r,r.ps[i].name+(timed?' gets the turn after time ran out.':' took the turn.'))
+}
 function expire(r){
+ if(r.collecting&&Date.now()>=r.collecting){
+  r.collecting=null
+  clock(r)
+ }
+
  if(r.phase!=='play'||!r.deadline||Date.now()<r.deadline)return false
- if(r.pending){
+ if(r.offer){
+  takeTurn(r,pick(r.offer.seats),r.offer.id,true)
+ }else if(r.pending){
   const {j,id,c}=r.pending
   answer(r,j,id,r.ps[j].hand.includes(c))
   r.log[0]+=' (auto-confirmed)'
@@ -41,7 +65,7 @@ function fillBots(ps){
 function deal(r){
  const deck=Array.from({length:48},(_,i)=>i)
  for(const p of r.ps)p.hand=Array.from({length:8},()=>deck.splice(randomInt(deck.length),1)[0])
- Object.assign(r,{phase:'play',pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
+ Object.assign(r,{phase:'play',offer:null,lastSet:null,collecting:null,pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
  log(r,r.ps[r.turn].name+' starts the round.')
 }
 function ask(r,i,j,c){
@@ -74,14 +98,22 @@ function answer(r,who,id,yes){
 }
 function claim(r,i,g){
  check(Number.isInteger(g)&&r.sets[g]===null&&r.ps[i].hand.some(c=>group(c)===g),'Declare a set you hold a card from.')
- const ok=six(g).every(c=>r.ps.some((p,j)=>j%2===i%2&&p.hand.includes(c)))
+ const sources=six(g).map(c=>r.ps.findIndex(p=>p.hand.includes(c)))
+ const ok=sources.every(j=>j%2===i%2)
  r.stale=r.steps=0
  const winner=r.sets[g]=ok?i%2:1-i%2
  for(const p of r.ps)p.hand=p.hand.filter(x=>group(x)!==g)
+ const id=crypto.randomUUID()
+ r.lastSet={id,g,i,ok,winner,sources}
+ r.offer=null
+ r.turn=null
+ r.collecting=Date.now()+2900
  if(r.sets.every(x=>x!==null))r.phase='done'
- else if(!r.ps[r.turn].hand.length){
- const active=six(0).filter(j=>r.ps[j].hand.length)
- r.turn=active.find(j=>j%2===r.turn%2)??active[0]
+ else if(ok&&r.ps[i].hand.length)r.turn=i
+ else{
+  const active=six(0).filter(j=>r.ps[j].hand.length)
+  const eligible=active.filter(j=>j%2===winner)
+  r.offer={id,seats:eligible.length?eligible:active}
  }
  log(r,r.ps[i].name+(ok?' claimed ':' misdeclared ')+setName(g)+' — '+teams[winner]+' scores.')
 }
@@ -155,6 +187,12 @@ function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,act
  return best(moves.length?moves:fallback)
 }
 function think(r){
+ if(r.collecting)return
+ if(r.offer){
+  const bots=r.offer.seats.filter(j=>r.ps[j].bot)
+  if(bots.length)takeTurn(r,pick(bots),r.offer.id)
+  return
+ }
  if(r.pending){
   const {j,c,id}=r.pending
   if(r.ps[j].bot)answer(r,j,id,r.ps[j].hand.includes(c))
@@ -219,6 +257,8 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit}){
  if(op==='replace'){check(r.phase!=='lobby'&&away(ps[j]));Object.assign(ps[j],{bot:true,key:null});if((r.pending?.j??r.turn)===j)clock(r)}
  else{check(r.phase==='lobby');if(op==='remove')ps.splice(j,1);else{check(j>1);[ps[j-1],ps[j]]=[ps[j],ps[j-1]]}}
  }
+ if(['start','ask','claim'].includes(op))check(!r.collecting&&!r.offer,'Wait for the next turn.')
+ if(op==='take')takeTurn(r,i,id)
  if(op==='start'){check(!i&&ps.length===6&&r.phase!=='play');deal(r)}
  if(op==='answer')answer(r,i,id,yes)
  if(op==='ask'||op==='claim'){
@@ -226,7 +266,7 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit}){
  check(r.phase==='play','Round ended.')
  if(op==='ask')ask(r,i,j,c);else claim(r,i,g)
  }
- return {code,key,i,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ return {code,key,i,lastSet:r.lastSet,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)
@@ -265,7 +305,7 @@ function receive(event){
  if(!plain)return
  const {id,data,result,at}=JSON.parse(new TextDecoder().decode(plain))
  if(hostCode){
- if(!Number.isFinite(at)||Math.abs(Date.now()-at)>300000||recent.has(id)||typeof id!=='string'||!['join','poll','ask','answer','claim','leave'].includes(data?.op))return
+ if(!Number.isFinite(at)||Math.abs(Date.now()-at)>300000||recent.has(id)||typeof id!=='string'||!['join','poll','ask','answer','claim','take','leave'].includes(data?.op))return
  recent.add(id)
  if(recent.size>4096)recent.delete(recent.values().next().value)
  transmit(m.from,{id,result:run({...data,code:hostCode})})
