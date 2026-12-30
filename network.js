@@ -97,6 +97,7 @@ function answer(r,who,id,yes){
  log(r,a.name+' asked '+b.name+' for '+card(c)+(k<0?' — no.':' — yes!'))
 }
 function claim(r,i,g){
+ check(i===r.turn,'You can only declare on your turn.')
  check(Number.isInteger(g)&&r.sets[g]===null&&r.ps[i].hand.some(c=>group(c)===g),'Declare a set you hold a card from.')
  const sources=six(g).map(c=>r.ps.findIndex(p=>p.hand.includes(c)))
  const ok=sources.every(j=>j%2===i%2)
@@ -118,7 +119,7 @@ function claim(r,i,g){
  log(r,r.ps[i].name+(ok?' claimed ':' misdeclared ')+setName(g)+' — '+teams[winner]+' scores.')
 }
 // Only the acting bot's own cards and observations visible at the table enter this function.
-function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,active}){
+function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps}){
  const seats=six(0),ally=j=>j%2===me%2
  const groups=sets.flatMap((v,g)=>v===null?[g]:[])
  const cards=groups.flatMap(six),possible={}
@@ -150,7 +151,6 @@ function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,act
   const pool=six(g).map(c=>possible[c])
   if(hand.some(c=>group(c)===g)&&pool.every(a=>a.length&&a.every(ally)))return {g,sure:true}
  }
- if(!active)return
  const slots=counts.slice()
  for(const c of cards)if(possible[c].length===1)slots[possible[c][0]]--
  const moves=[],fallback=[]
@@ -198,15 +198,11 @@ function think(r){
   if(r.ps[j].bot)answer(r,j,id,r.ps[j].hand.includes(c))
   return
  }
+ const me=r.turn
+ if(!r.ps[me]?.bot)return
  const counts=r.ps.map(p=>p.hand.length)
  const {sets,known,miss,minimum={},requests={},stale=0,steps=0}=r
- // Let certain declarations take priority over a speculative one.
- let play
- for(const me of six(0))if(r.ps[me].bot){
-  const decision=decide({me,hand:r.ps[me].hand,counts,sets,known,miss,minimum,requests,stale,steps,active:me===r.turn})
-  if(decision?.sure)return claim(r,me,decision.g)
-  if(me===r.turn)play=decision
- }
+ const play=decide({me,hand:r.ps[me].hand,counts,sets,known,miss,minimum,requests,stale,steps})
  if(play?.g!=null)return claim(r,r.turn,play.g)
  if(play)ask(r,r.turn,play.j,play.c)
 }

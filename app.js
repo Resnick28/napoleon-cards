@@ -42,7 +42,7 @@ $('#rules').onclick=()=>popup('How to play',`
 <p>The host can fill empty seats with bots before dealing. Remove a bot with × to make room for a friend.</p><p>Two teams of three sit in alternating seats. Each player gets eight cards. The four sevens sit out.</p>
 <p><strong>Eight sets</strong> · Each suit splits into A, 2, 3, 4, 5, 6 and 8, 9, 10, J, Q, K.</p>
 <p><strong>Ask</strong> · Pick an opponent with cards and request a card you lack. You must hold another card in its set. Everyone sees the request. The game checks the selected player’s hand and waits for them to tap Confirm. A hit transfers the card and you ask again. On a miss, the opponent takes the turn.</p>
-<p><strong>Declare</strong> · Between requests, choose a set you hold a card from. If your team holds all six cards together, you score one point. Otherwise the other team scores. The set leaves play. If you’re right and still have cards, you play next. Otherwise the first player with cards on the scoring team to tap Take turn plays next. If that team is out of cards, the other team gets the offer. When a timer runs out, the game picks an eligible player at random.</p>
+<p><strong>Declare</strong> · Only on your turn, choose a set you hold a card from. If your team holds all six cards together, you score one point. Otherwise the other team scores. The set leaves play. If you’re right and still have cards, you play next. Otherwise the first player with cards on the scoring team to tap Take turn plays next. If that team is out of cards, the other team gets the offer. When a timer runs out, the game picks an eligible player at random.</p>
 <p><strong>Turn timer</strong> · The host can set a time limit before each deal. Each human request and confirmation gets a fresh countdown. If you run out of time to ask, the next occupied seat plays. Unanswered requests resolve automatically. Bots have their own pace.</p>
 <p><strong>Bots</strong> · Bots use their own cards, public requests, replies and hand sizes. They may risk a declaration when play stalls.</p><p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
 $('#brand').title='Back to home'
@@ -107,6 +107,9 @@ async function invite(){
  catch{popup('Invite friends','<input readonly onclick="this.select()" value="'+esc(location.href)+'">')}
 }
 function nameOf(j){return esc(s.ps[j].name)+(j===s.i?' (you)':s.ps[j].bot?' · bot':s.ps[j].away?' · offline':'')}
+function canDeclare(){
+ return s?.phase==='play'&&s.turn===s.i&&s.hand.length>0&&!s.pending&&!s.offer&&!s.collecting
+}
 function render(){
  const {code,ps,i,phase,turn,sets,hand,log}=s,host=i===0
  if(phase==='lobby'){
@@ -156,7 +159,7 @@ function render(){
  <div class=shelf>
   <div class=handcap><b id=amount>Your hand &nbsp;<small>${hand.length} cards</small></b><span class=line></span>
   ${canPick?`<button class="askAgain" onclick="requestCard()">Ask for a card</button>`:''}
-  <button id=declare ${hand.length&&!q&&!offer&&!collecting?'':'disabled'} onclick="declareSet()">${glyph('layers')}Declare set</button></div>
+  ${canDeclare()?`<button id=declare onclick="declareSet()">${glyph('layers')}Declare set</button>`:''}</div>
   <div id=hand class="mine ${hand.length>9?'compact':''}">${groups.map(g=>`<div class=group><div class=pile>${six(g).filter(c=>hand.includes(c)).map(c=>`<button aria-label="${card(c)}" data-card="${c}" onclick="cardMenu(${g})">${face(c)}</button>`).join('')}</div><small>${describeSet(g)}</small></div>`).join('')||'No cards left'}</div></div>`}
  ${host&&ps.some(p=>p.away)?'<div class=after><button class=link onclick="roster()">Manage offline players</button></div>':''}
 `
@@ -180,10 +183,11 @@ function scoreSheet(){
 function recentMoves(){popup('Recent moves','<p>Latest first</p>'+s.log.map(t=>'<div class="move">'+esc(t)+'</div>').join(''))}
 function cardMenu(g){
  if($('.askAgain')&&six(g).some(c=>!s.hand.includes(c)))requestCard(undefined,g)
- else if($('#declare')?.disabled===false)declareSet(g)
+ else if(canDeclare())declareSet(g)
  else tell('Wait for the current move to finish.')
 }
 function showMove(prev){
+ if(d.open&&$('#group')&&!canDeclare())d.close()
  if(s.phase==='play'&&s.turn===s.i&&prev?.turn!==s.i)chat.close(false)
  const q=s.pending,reply=s.lastReply
  if(prev?.phase!=='play'&&s.phase==='play'&&s.log.length===1){
@@ -376,6 +380,7 @@ function requestCard(opponent,first){
  }
 }
 function declareSet(first){
+ if(!canDeclare())return
  const held=[...new Set(s.hand.map(group))].sort((a,b)=>a-b)
  if(!held.length)return
  popup('Declare set',`<form><label>Choose a set from your hand<select id=group onchange="previewSet()">${held.map(g=>`<option value=${g}>${setName(g)}</option>`).join('')}</select></label>
