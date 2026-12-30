@@ -11,7 +11,7 @@ function player(name,bot=false){
  check(typeof name==='string'&&name.trim()&&name.length<=18,'Enter a name up to 18 characters.')
  return {name:name.trim(),bot,key:randomBytes(24).toString('hex'),seen:Date.now(),hand:[]}
 }
-function log(r,s){r.log=[s,...r.log].slice(0,12);r.next=Date.now()+1900}
+function log(r,s){r.log=[s,...r.log].slice(0,12);r.next=Date.now()+2700}
 function fillBots(ps){
  const names=['Mira','Leo','Nina','Sam','Ivy','Arun']
  for(const name of names){
@@ -22,7 +22,7 @@ function fillBots(ps){
 function deal(r){
  const deck=Array.from({length:48},(_,i)=>i)
  for(const p of r.ps)p.hand=Array.from({length:8},()=>deck.splice(randomInt(deck.length),1)[0])
- Object.assign(r,{phase:'play',turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{}})
+ Object.assign(r,{phase:'play',pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{}})
  log(r,r.ps[r.turn].name+' starts the round.')
 }
 function ask(r,i,j,c){
@@ -30,7 +30,17 @@ function ask(r,i,j,c){
  check(i===r.turn,'Wait for your turn.')
  check(Number.isInteger(j)&&b?.hand.length&&i%2!==j%2,'Choose an opponent with cards.')
  check(Number.isInteger(c)&&c>=0&&c<48&&!a.hand.includes(c)&&a.hand.some(x=>group(x)===group(c)),'Ask for a missing card in a set you hold.')
+ r.pending={id:crypto.randomUUID(),i,j,c}
+ r.next=Date.now()+2800
+}
+function answer(r,who,id,yes){
+ const q=r.pending
+ check(q&&q.j===who&&q.id===id,'That request is no longer waiting for you.')
+ const {i,j,c}=q,a=r.ps[i],b=r.ps[j]
  const k=b.hand.indexOf(c)
+ check(yes===(k>=0),'Check your cards and answer again.')
+ r.pending=null
+ r.lastReply={...q,yes}
  if(k>=0){b.hand.splice(k,1);a.hand.push(c);r.known[c]=i}
  else{r.turn=j;r.miss[c+':'+j]=true}
  log(r,a.name+' asked '+b.name+' for '+card(c)+(k<0?' — no.':' — yes!'))
@@ -48,6 +58,11 @@ function claim(r,i,g,owners){
  }
 }
 function think(r){
+ if(r.pending){
+ const {j,c,id}=r.pending
+ if(r.ps[j].bot)answer(r,j,id,r.ps[j].hand.includes(c))
+ return
+ }
  const i=r.turn,p=r.ps[i],targets=six(0).filter(j=>j%2!==i%2&&r.ps[j].hand.length)
  for(const j of six(0).filter(j=>r.ps[j].bot)){
  for(let g=0;g<8;g++)if(r.sets[g]===null){
@@ -65,7 +80,7 @@ function think(r){
  const possible=choices.filter(([j,c])=>r.known[c]==null&&!r.miss[c+':'+j])
  ask(r,i,...pick(certain.length?certain:possible.length?possible:choices))
 }
-function action({op,code,key,name,j,c,g,owners,practice}){
+function action({op,code,key,name,j,c,g,owners,practice,id,yes}){
  if(op==='create'){
  check(rooms.size<1500,'Table limit reached.')
  do{code=Array.from({length:6},()=>pick('ABCDEFGHJKLMNPQRSTUVWXYZ23456789')).join('')}while(rooms.has(code))
@@ -104,15 +119,17 @@ function action({op,code,key,name,j,c,g,owners,practice}){
  else{check(r.phase==='lobby');if(op==='remove')ps.splice(j,1);else{check(j>1);[ps[j-1],ps[j]]=[ps[j],ps[j-1]]}}
  }
  if(op==='start'){check(!i&&ps.length===6&&r.phase!=='play');deal(r)}
+ if(op==='answer')answer(r,i,id,yes)
  if(op==='ask'||op==='claim'){
+ check(!r.pending,'Wait for the answer before the next move.')
  check(r.phase==='play','Round ended.')
  if(op==='ask')ask(r,i,j,c);else claim(r,i,g,owners)
  }
- return {code,key,i,phase:r.phase,turn:r.turn,sets:r.sets,log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ return {code,key,i,phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets,log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)
- else if(r.phase==='play'&&Date.now()>r.next&&Date.now()-r.seen<60000){r.next=Date.now()+1500;think(r)}
+ else if(r.phase==='play'&&Date.now()>r.next&&Date.now()-r.seen<60000){r.next=Date.now()+1500;think(r);save()}
 }},300)
 let hostCode,socket,identity,publicId,server,opening,waiting,discovery
 const bytes=s=>Uint8Array.from(atob(s),ch=>ch.charCodeAt(0))
@@ -146,7 +163,7 @@ function receive(event){
  if(!plain)return
  const {id,data,result,at}=JSON.parse(new TextDecoder().decode(plain))
  if(hostCode){
- if(!Number.isFinite(at)||Math.abs(Date.now()-at)>300000||recent.has(id)||typeof id!=='string'||!['join','poll','ask','claim','leave'].includes(data?.op))return
+ if(!Number.isFinite(at)||Math.abs(Date.now()-at)>300000||recent.has(id)||typeof id!=='string'||!['join','poll','ask','answer','claim','leave'].includes(data?.op))return
  recent.add(id)
  if(recent.size>4096)recent.delete(recent.values().next().value)
  transmit(m.from,{id,result:run({...data,code:hostCode})})

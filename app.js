@@ -5,7 +5,7 @@ const card=c=>rank[c%12].replace('T','10')+suits[c/12|0],group=c=>Math.floor(c/6
 const setName=g=>suits[g>>1]+(g%2?' 8–K':' A–6')
 const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const color=i=>i%2?'blue':'gold',team=i=>i%2?'Blue':'Gold'
-const tile=(c,attr)=>`<${attr?'button':'div'} class="card ${(c/12|0)%2?'red':''}" ${attr||''}>${card(c)}</${attr?'button':'div'}>`
+const tile=(c,attr)=>`<${attr?'button':'div'} class="card ${(c/12|0)%2?'red':''}" ${attr||''} data-card="${c}" aria-label="${card(c)}"><b>${card(c).slice(0,-1)}</b><span aria-hidden=true>${suits[c/12|0]}</span></${attr?'button':'div'}>`
 function popup(title,content){
  d.innerHTML='<button class=close aria-label="Close" onclick="d.close()">×</button><h2>'+title+'</h2>'+content+'<div id=err role=alert></div>'
  d.showModal()
@@ -17,9 +17,9 @@ function tell(msg){
 $('#rules').onclick=()=>popup('How to play',`
 <p>The host can fill empty seats with bots before dealing. Remove a bot with × to make room for a friend.</p><p>Two teams of three sit in alternating seats. Each player gets eight cards. The four sevens sit out.</p>
 <p><strong>Eight sets</strong> · Each suit splits into A, 2, 3, 4, 5, 6 and 8, 9, 10, J, Q, K.</p>
-<p><strong>Ask</strong> · Pick an opponent with cards and request a card you lack. You must hold another card in its set. A hit transfers the card and you ask again. On a miss, the opponent takes the turn.</p>
-<p><strong>Declare</strong> · At any time, name who on your team holds each of the six cards in a set. Get all six right to score a point. A mistake gives the other team the point. The set leaves play.</p>
-<p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
+<p><strong>Ask</strong> · Pick an opponent with cards and request a card you lack. You must hold another card in its set. Everyone sees the request. The selected player must tap Yes or No to confirm what’s in their hand. A hit transfers the card and you ask again. On a miss, the opponent takes the turn.</p>
+<p><strong>Declare</strong> · Between requests, name who on your team holds each of the six cards in a set. Get all six right to score a point. A mistake gives the other team the point. The set leaves play.</p>
+<p><strong>Bots</strong> · Bots remember hits and misses. When a bot has the turn and the other team has no cards, the game can automatically place the remaining cards for it.</p><p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
 $('#brand').onclick=()=>s?leave():location.assign(location.pathname)
 function ace(sym){
  return `<div class=ace><b>A<br>${sym}</b><svg viewBox="0 0 100 100">${sym==='♠'?`<path fill="currentColor" d="M50 2C35 26 5 36 5 58C5 83 34 89 46 69Q45 86 31 95H69Q55 86 54 69C66 89 95 83 95 58C95 36 65 26 50 2"/>
@@ -52,10 +52,11 @@ async function api(op,args={}){
  tell(a.error);return}
  if(op==='leave'){location.assign(location.pathname);return}
  if(op!=='poll'||s?.phase!==a.phase)d.close()
+ const prev=s
  s=a;localStorage['seat'+s.code]=s.key
  if(roomCode()!==s.code)history.replaceState(null,'','?room='+s.code+'#'+s.invite)
  const fresh=JSON.stringify(s)
- if(old!==fresh||offline){old=fresh;offline=false;render()}
+ if(old!==fresh||offline){old=fresh;offline=false;render();showMove(prev)}
  }catch(e){offline=true;tell(s?'Reconnecting to the host…':'Cannot connect. Check the room code, host tab and network.');if(s)$('#status')?.replaceChildren('Reconnecting…')}
  finally{busy=false}
 }
@@ -81,17 +82,80 @@ function render(){
  return}
  const score=t=>sets.filter(x=>x===t).length,a=score(0),b=score(1),done=phase==='done',mine=turn===i
  const available=ps.some((p,j)=>j%2!==i%2&&p.count)&&hand.some(x=>six(group(x)).some(c=>!hand.includes(c)))
+ const q=s.pending
  const opened=$('details')?.open
  main.innerHTML=`<div class=score><b class=gold>Gold · ${a}</b><span>Room ${code}</span><b class=blue>Blue · ${b}</b></div>
- <div class=grid>${[4,3,2,5,0,1].map(offset=>{const j=(i+offset)%6,p=ps[j];return `<div class="seat ${color(j)} ${!done&&turn===j?'active':''}">${nameOf(j)}<small>${team(j)} · ${p.count} cards</small>${host&&p.away?`<button class=link onclick="replaceSeat(${j})">Replace with bot</button>`:''}</div>`}).join('')}</div>
- <div class=panel><h2 id=status>${done?a===b?'Draw!':team(a>b?0:1)+' wins!':mine?available?'Your turn':'Declare a set':esc(ps[turn].name)+'’s turn'}</h2>
- <p>${esc(log[0])}</p>
- ${done?host?`<button class=primary onclick="api('start')">Play again</button>`:'Waiting for the host to deal again.':`<button class=primary onclick="requestCard()" ${mine&&available?'':'disabled'}>Ask for a card</button> <button onclick="declareSet()">Declare set</button>`}</div>
- ${done?'':`<p>Your hand · ${hand.length}</p><div class=hand>${hand.slice().sort((x,y)=>x-y).map(c=>tile(c)).join('')||'No cards left'}</div>`}
+ <div class=grid>${[4,3,2,5,0,1].map(offset=>{const j=(i+offset)%6,p=ps[j];return `<div id="seat${j}" class="seat ${color(j)} ${!done&&turn===j?'active':''} ${q?.j===j?'answering':''}">${!done&&turn===j?'<b class=badge>'+(mine?'Your turn':'Asking')+'</b>':q?.j===j?'<b class=badge>Answering</b>':''}${nameOf(j)}<small>${team(j)} · ${p.count} cards</small>${host&&p.away?`<button class=link onclick="replaceSeat(${j})">Replace with bot</button>`:''}</div>`}).join('')}</div>
+ <div class="panel table"><h2 id=status aria-live=polite>${q?esc(ps[q.i].name)+' asks '+esc(ps[q.j].name):done?a===b?'Draw!':team(a>b?0:1)+' wins!':mine?available?'Your turn':'Declare a set':esc(ps[turn].name)+'’s turn'}</h2>
+ ${q?`<div class=waiting>${tile(q.c)}<div>Do you have the ${card(q.c)}?<br><strong>Waiting for ${esc(ps[q.j].name)}…</strong></div></div>`:`<p>${esc(log[0])}</p>`}
+ ${q?'':done?host?`<button class=primary onclick="api('start')">Play again</button>`:'Waiting for the host to deal again.':`<button class=primary onclick="requestCard()" ${mine&&available?'':'disabled'}>Ask for a card</button> <button onclick="declareSet()">Declare set</button>`}</div>
+ ${done?'':`<p>Your hand · ${hand.length}</p><div class="hand mine">${hand.slice().sort((x,y)=>x-y).map(c=>tile(c)).join('')||'No cards left'}</div>`}
  <div class=history>${sets.map((x,g)=>x===null?'':`<span class=${color(x)}>${setName(g)} · ${team(x)}</span> `).join('')}
  <details ${opened?'open':''}><summary>Recent moves</summary>${log.map(esc).join('<br>')}</details></div>
  <button class=link onclick="leave()">Back to home</button>`
 }
+function showMove(prev){
+ const q=s.pending,reply=s.lastReply
+ if(q){
+  if(q.id!==prev?.pending?.id)d.close()
+  if(q.j===s.i&&!d.open){
+   const held=s.hand.includes(q.c)
+   popup('Your answer',`<div class=question>
+    <p><strong>${esc(s.ps[q.i].name)}</strong> asks you for the ${card(q.c)}.</p>
+    ${tile(q.c)}
+    <p>${held?'You have this card. Give it to '+esc(s.ps[q.i].name)+'.':'You don’t have this card. Your turn is next.'}</p>
+    <div class=choices><button class=primary ${held?'':'disabled'} onclick="respond(true)">Yes</button>
+    <button class=primary ${held?'disabled':''} onclick="respond(false)">No</button></div></div>`)
+   d.querySelector('.close').remove()
+   d.querySelector('button:enabled').focus()
+  }
+  if(q.id!==prev?.pending?.id&&q.j!==s.i){
+   announce(`${s.ps[q.i].name} asks ${s.ps[q.j].name} for ${card(q.c)}`,true)
+  }
+ }else{
+  if(prev?.pending){d.close();$('#notice')?.remove()}
+  if(prev?.phase==='play'&&reply&&prev.lastReply?.id!==reply.id){
+   const {i,j,c,yes}=reply
+   const from=s.ps[j].name,to=s.ps[i].name
+   announce(yes?`Yes!  ${from} gives ${card(c)} to ${to}`:`No · ${from} doesn’t have ${card(c)}. ${from} plays next.`)
+   if(yes)flyCard(j,i,c)
+  }
+ }
+}
+d.addEventListener('cancel',e=>{if(s?.pending?.j===s?.i&&s?.pending)e.preventDefault()})
+function respond(yes){
+ const id=s.pending?.id
+ if(id)api('answer',{id,yes})
+}
+function announce(text,waiting=false){
+ $('#notice')?.remove()
+ const el=document.createElement('div')
+ el.id='notice'
+ el.setAttribute('role','status')
+ el.textContent=text
+ document.body.append(el)
+ setTimeout(()=>el.remove(),waiting?2300:2600)
+}
+function flyCard(from,to,c){
+ const start=$('#seat'+from),end=$('#seat'+to)
+ const received=$('.mine [data-card="'+c+'"]')
+ if(received)received.classList.add('received')
+ if(!start||!end||matchMedia('(prefers-reduced-motion: reduce)').matches)return
+ const a=start.getBoundingClientRect(),b=end.getBoundingClientRect()
+ const x=a.left+a.width/2,y=a.top+a.height/2
+ const dx=b.left+b.width/2-x,dy=b.top+b.height/2-y
+ const el=document.createElement('div')
+ el.className='flight'
+ el.innerHTML=tile(c)
+ el.style.left=x+'px'
+ el.style.top=y+'px'
+ document.body.append(el)
+ const key=(u,v,z,angle)=>({transform:`translate(-50%,-50%) translate(${u}px,${v}px) rotate(${angle}deg) scale(${z})`})
+ const motion=el.animate([key(0,0,.65,-9),key(0,0,1,0),key(dx*.5,dy*.5-52,1.23,8),key(dx,dy,1,0),key(dx,dy,.45,0)],{duration:1450,easing:'ease-in-out'})
+ motion.onfinish=()=>{el.remove();end.classList.add('landed')}
+ motion.oncancel=()=>el.remove()
+}
+
 function replaceSeat(j){if(confirm('Permanently replace this offline player with a bot?'))api('replace',{j})}
 function requestCard(){
  popup('Ask for a card',`<label>Opponent<select id=target>${s.ps.map((p,j)=>j%2!==s.i%2&&p.count?`<option value=${j}>${esc(p.name)} · ${p.count} cards</option>`:'').join('')}</select></label>
