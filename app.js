@@ -5,7 +5,7 @@ const card=c=>rank[c%12].replace('T','10')+suits[c/12|0],group=c=>Math.floor(c/6
 const setName=g=>suits[g>>1]+(g%2?' 8–K':' A–6')
 const esc=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const color=i=>i%2?'blue':'gold',team=i=>i%2?'Blue':'Gold'
-const tile=(c,attr)=>`<${attr?'button':'div'} class="card ${(c/12|0)%2?'red':''}" ${attr||''} data-card="${c}" aria-label="${card(c)}"><b>${card(c).slice(0,-1)}</b><span aria-hidden=true>${suits[c/12|0]}</span></${attr?'button':'div'}>`
+const tile=c=>face(c).replace('class="face','class="card face')
 let endsAt=0
 function timerSettings(){
  const label=n=>n?n+' seconds':'Off'
@@ -25,12 +25,14 @@ function tick(){
 }
 setInterval(tick,200)
 function popup(title,content){
+ chat.close(false)
  d.innerHTML='<button class=close aria-label="Close" onclick="d.close()">×</button><h2>'+title+'</h2>'+content+'<div id=err role=alert></div>'
  if(s?.deadline&&(s.offer?.seats.includes(s.i)||(s.pending?.j??s.turn)===s.i)){
   d.querySelector('h2').insertAdjacentHTML('afterend','<div class=countdown></div>')
   tick()
  }
- d.showModal()
+ if(!d.open)d.showModal()
+ d.scrollTop=0
 }
 function tell(msg){
  if(d.open){$('#err').textContent=msg;return}
@@ -43,13 +45,16 @@ $('#rules').onclick=()=>popup('How to play',`
 <p><strong>Declare</strong> · Between requests, choose a set you hold a card from. If your team holds all six cards together, you score one point. Otherwise the other team scores. The set leaves play. If you’re right and still have cards, you play next. Otherwise the first player with cards on the scoring team to tap Take turn plays next. If that team is out of cards, the other team gets the offer. When a timer runs out, the game picks an eligible player at random.</p>
 <p><strong>Turn timer</strong> · The host can set a time limit before each deal. Each human request and confirmation gets a fresh countdown. If you run out of time to ask, the next occupied seat plays. Unanswered requests resolve automatically. Bots have their own pace.</p>
 <p><strong>Bots</strong> · Bots use their own cards, public requests, replies and hand sizes. They may risk a declaration when play stalls.</p><p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
+$('#brand').title='Back to home'
 $('#brand').onclick=()=>s?leave():location.assign(location.pathname)
 function ace(sym){
  return `<div class=ace><b>A<br>${sym}</b><svg viewBox="0 0 100 100">${sym==='♠'?`<path fill="currentColor" d="M50 2C35 26 5 36 5 58C5 83 34 89 46 69Q45 86 31 95H69Q55 86 54 69C66 89 95 83 95 58C95 36 65 26 50 2"/>
  <g fill="none" stroke="#e5bf70" stroke-width="1.5"><path d="M50 14C39 31 13 41 13 58C13 76 35 79 43 62M50 14C61 31 87 41 87 58C87 76 65 79 57 62M50 60V86M39 54Q21 41 22 59Q26 68 33 60M61 54Q79 41 78 59Q74 68 67 60"/></g><path fill="#f6d48c" d="M50 30Q51 48 64 50Q51 52 50 69Q49 52 36 50Q49 48 50 30"/>`:`<text x="50" y="80" fill="currentColor" text-anchor="middle" font-size="94">${sym}</text>`}</svg><b>A<br>${sym}</b></div>`
 }
 const icon=path=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`
+const chat=setupTableChat({anchor:$('#brand'),sendMessage:text=>api('chat',{text})})
 function home(){
+ chat.visible(false)
  main.innerHTML=`<section class=home><div class=fan aria-hidden=true>${ace('♥')+ace('♦')+ace('♠')}<span class=star style="left:-8px;top:25px">✦</span><span class=star style="right:22px;top:0;font-size:17px">✦</span><span class=star style="right:-18px;top:104px">✧</span></div>
  <h1>Napoleon</h1><div class=subtitle>6 players &nbsp;·&nbsp; 2 teams &nbsp;·&nbsp; 8 sets</div>
  <div class=actions><button class=primary onclick="entry('create')">${icon('M12 5v14M5 12h14')}Create room</button>
@@ -59,7 +64,7 @@ function home(){
 function entry(type,code=''){
  const join=type==='join',practice=type==='practice',title=join?'Join room':practice?'Practice with bots':'Create room'
  popup(title,`<form><label>Your name<input id=nm maxlength=18 required placeholder="Enter your name" value="${esc(localStorage.nick||'')}"></label>${join?`<label>Room code<input id=room required maxlength=6 value="${esc(code)}" placeholder="6 characters" style="text-transform:uppercase"></label>`:''}<button class=primary>${practice?'Deal cards':title}</button></form>`)
- $('form').onsubmit=e=>{e.preventDefault();const code=join?$('#room').value.trim().toUpperCase():''
+ $('dialog form').onsubmit=e=>{e.preventDefault();const code=join?$('#room').value.trim().toUpperCase():''
  const name=localStorage.nick=$('#nm').value.trim()
  api(join?'join':'create',{code,key:localStorage['seat'+code],name,practice})}
 }
@@ -70,13 +75,16 @@ async function api(op,args={}){
  if(d.open&&['create','join'].includes(op))$('#err').textContent='Connecting…'
  try{
  const started=performance.now()
- const a=await gameRequest({op,code:s?.code,key:s?.key,...args})
+ const a=await gameRequest({op,code:s?.code,key:s?.key,after:chat.cursor,...args})
  if(a.error){
  if(op==='take'){d.close();tell(a.error);return}
  if(op==='poll'){s=null;old='';d.close();home();entry('join',args.code||roomCode())}
  tell(a.error);return}
  if(op==='leave'){location.assign(location.pathname);return}
- if(op!=='poll'||s?.phase!==a.phase)d.close()
+ if((op!=='poll'&&op!=='chat')||s?.phase!==a.phase)d.close()
+ chat.visible(!a.practice,a.practice)
+ chat.receive(a.messages)
+ delete a.messages
  const prev=s
  endsAt=a.deadline?performance.now()+a.deadline-a.hostTime-(performance.now()-started)/2:0
  delete a.hostTime
@@ -84,6 +92,7 @@ async function api(op,args={}){
  if(roomCode()!==s.code)history.replaceState(null,'','?room='+s.code+'#'+s.invite)
  const fresh=JSON.stringify(s)
  if(old!==fresh||offline){old=fresh;offline=false;render();showMove(prev);tick()}
+ return true
  }catch(e){offline=true;tell(s?'Reconnecting to the host…':'Cannot connect. Check the room code, host tab and network.');if(s)$('#status')?.replaceChildren('Reconnecting…')}
  finally{busy=false}
 }
@@ -104,7 +113,7 @@ function render(){
  main.innerHTML=`<section class=lobby><h2>Room <span class=gold>${code}</span></h2>
  <button onclick="invite()">Copy invite link</button><p id=status>${ps.filter(p=>!p.bot).length} human${ps.filter(p=>!p.bot).length===1?"":"s"} · ${ps.filter(p=>p.bot).length} bots · ${6-ps.length} open</p>
  ${timerSettings()}
- ${host?`<button class=primary onclick="api('${ps.length<6?'fill':'start'}')">${ps.length<6?'Fill empty seats with bots':'Deal cards'}</button>`:''}<p>${host?"Keep this tab open while playing.":"The host must stay connected."}</p> <div class=panel>${six(0).map(j=>`<div class=row><b class=${color(j)}>${team(j)}</b><span>${ps[j]?nameOf(j):'Open seat'}</span>${host&&j&&ps[j]?`${j>1?`<button title="Swap with seat above" onclick="api('swap',{j:${j}})">↑</button>`:''}<button title="Remove player" onclick="api('remove',{j:${j}})">×</button>`:''}</div>`).join('')}</div>
+ ${host?`<button class=primary onclick="api('${ps.length<6?'fill':'start'}')">${ps.length<6?'Fill empty seats with bots':'Deal cards'}</button>`:''}<p>${host?"Keep this tab open while playing.":"The host must stay connected."}</p> <div class=panel>${six(0).map(j=>`<div class=row>${ps[j]?portrait(j):''}<b class=${color(j)}>${team(j)}</b><span>${ps[j]?nameOf(j):'Open seat'}</span>${host&&j&&ps[j]?`${j>1?`<button title="Swap with seat above" onclick="api('swap',{j:${j}})">↑</button>`:''}<button title="Remove player" onclick="api('remove',{j:${j}})">×</button>`:''}</div>`).join('')}</div>
  <p>${host?'Use the arrows to arrange teams.':"Waiting for "+esc(ps[0].name)+" to deal."}</p>
  <button class=link onclick="leave()">Leave room</button></section>`
  return}
@@ -112,20 +121,70 @@ function render(){
  const available=ps.some((p,j)=>j%2!==i%2&&p.count)&&hand.some(x=>six(group(x)).some(c=>!hand.includes(c)))
  const q=s.pending,offer=s.offer,collecting=s.collecting
  const eligible=offer?.seats.includes(i)
- const opened=$('details')?.open
- main.innerHTML=`<div class=score><b id=score0 class=gold>Gold · ${a}</b><span>Room ${code}</span><b id=score1 class=blue>Blue · ${b}</b></div>
- <div class=grid>${[4,3,2,5,0,1].map(offset=>{const j=(i+offset)%6,p=ps[j],canAsk=!collecting&&mine&&available&&!done&&!q&&j%2!==i%2&&p.count>0;return `<div id="seat${j}" class="seat ${color(j)} ${!collecting&&!done&&turn===j?'active':''} ${q?.j===j||(!collecting&&offer?.seats.includes(j))?'answering':''}">${!collecting&&!done&&turn===j?'<b class=badge>'+(mine?'Your turn':'Asking')+'</b>':q?.j===j?'<b class=badge>Answering</b>':!collecting&&offer?.seats.includes(j)?'<b class=badge>Can take turn</b>':''}${nameOf(j)}<small>${team(j)} · ${p.count} cards</small>${canAsk?`<button class=askSeat aria-label="Ask ${esc(p.name)} for a card" onclick="requestCard(${j})">Ask</button>`:''}${host&&p.away?`<button class=link onclick="replaceSeat(${j})">Replace with bot</button>`:''}</div>`}).join('')}</div>
- <div class="panel table"><div class=countdown hidden></div><h2 id=status aria-live=polite>${collecting?team(s.lastSet.winner)+' scores!':offer?team(offer.seats[0])+' can take the turn':q?esc(ps[q.i].name)+' asks '+esc(ps[q.j].name):done?a===b?'Draw!':team(a>b?0:1)+' wins!':mine?available?'Your turn':'Declare a set':esc(ps[turn].name)+'’s turn'}</h2>
- ${collecting?'<div class=collectionStage></div>':''}
- ${q?`<div class=waiting>${tile(q.c)}<div>Do you have the ${card(q.c)}?<br><strong>Waiting for ${esc(ps[q.j].name)}…</strong></div></div>`:`<p>${esc(log[0])}</p>`}
- ${done&&!collecting?timerSettings():''}
- ${q||collecting?'':offer?eligible?'<button class=primary onclick="offerPopup()">Take turn</button>':'Waiting for the first eligible player…':done?host?`<button class=primary onclick="api('start')">Play again</button>`:'Waiting for the host to deal again.':`<button class=primary onclick="requestCard()" ${mine&&available?'':'disabled'}>Ask for a card</button> <button ${hand.length?"":"disabled"} onclick="declareSet()">Declare set</button>`}</div>
- ${done?'':`<p>Your hand · ${hand.length}</p><div class="hand mine">${hand.slice().sort((x,y)=>x-y).map(c=>tile(c)).join('')||'No cards left'}</div>`}
- <div class=history>${sets.map((x,g)=>x===null?'':`<span class=${color(x)}>${setName(g)} · ${team(x)}</span> `).join('')}
- <details ${opened?'open':''}><summary>Recent moves</summary>${log.map(esc).join('<br>')}</details></div>
- <button class=link onclick="leave()">Back to home</button>`
+ const canPick=mine&&available&&!done&&!q&&!collecting
+ const who=j=>esc(ps[j].name)
+ const heading=(h,p)=>`<div class="divider">${suit(0)}</div><h1 class="${h.length>16?'long':''}">${h}</h1>${p?`<p>${p}</p>`:''}`
+ let status
+ if(collecting)status=`<h1>${team(s.lastSet.winner)} scores!</h1><div class="collectionStage"></div>`
+ else if(done)status=heading(a===b?'Draw!':team(a>b?0:1)+' wins!',a+' – '+b)
+ else if(offer)status=heading(team(offer.seats[0])+' to play',eligible?'':'First to claim plays next.')+(eligible?'<button class=primary onclick="offerPopup()">Take turn</button>':'')
+ else if(q)status=`<div class=waiting>${tile(q.c)}<p>${q.i===i?'You ask':who(q.i)+' asks'} ${q.j===i?'you':who(q.j)} for <b>${card(q.c)}</b></p></div>`
+ else status=heading(mine?(available?'Your turn':'Declare a set'):who(turn)+'’s turn',mine&&available?'Pick a '+team(1-i%2).toLowerCase()+' opponent.':'')+`<div class="hint">${esc(log[0])}</div>`
+ const groups=[...new Set(hand.map(group))].sort((x,y)=>x-y)
+ const seats=ps.map((p,j)=>{
+  const offset=(j-i+6)%6,askable=canPick&&offset%2&&p.count
+  const active=!done&&!collecting&&(q?q.j===j:offer?offer.seats.includes(j):turn===j)
+  const tag=askable?'button':'div',n=offset?Math.min(6,p.count):0
+  const title=`${nameOf(j)} · ${team(j)} · ${p.count} cards`
+  return `<${tag} id="seat${j}" class="seat ${color(j)} ${active?'active':''} ${askable?'askSeat':''} ${p.away?'away':''}" data-id="${offset}" title="${title}" aria-label="${askable?'Ask ':''}${title}" ${askable?'onclick="requestCard('+j+')"':''}>
+   <span class="fan">${repeat(n,k=>`<i class="back" style="--a:${n===1?0:-47+k*94/(n-1)}deg"></i>`)}</span>
+   <span class="avatar">${portrait(j)}${p.bot||p.away?`<span class="robot">${p.bot?'Bot':'Away'}</span>`:''}</span>
+   <span class="label"><span class="name">${j===i?'You':who(j)}</span><small>${glyph('hand')}${p.count}</small></span>
+   ${askable?'<span class="askTag">Ask</span>':''}</${tag}>`
+ }).join('')
+ main.innerHTML=`<div class="toolbar">
+  <button id=roster onclick="roster()" aria-label="Players and room">${glyph('hand')}<span class=wide>${s.practice?'Practice':'Room '+code}</span></button>
+  <button id=score onclick="scoreSheet()" aria-label="Collected sets"><strong id=score0 class="gold ${i%2?'':'ownTeam'}">Gold <b>${a}</b></strong><em>${a+b} / 8 sets</em><strong id=score1 class="blue ${i%2?'ownTeam':''}"><b>${b}</b> Blue</strong></button>
+  <button onclick="recentMoves()" aria-label="Recent moves">${glyph('history')}<span class=wide>Moves</span></button>
+ </div>
+ <div class="arena">
+  <div class="table" aria-hidden="true"><div class="frame"></div><div class="felt"></div><div class="inlay"></div><div class="ornaments"><span>♠</span><span>♠</span></div></div>
+  <div class="players">${seats}</div>
+  <section id="prompt"><div class=countdown hidden></div><div id=status aria-live="polite">${status}</div></section>
+ </div>
+ ${done?`<div class=after>${collecting?'':timerSettings()+(host?`<button class=primary onclick="api('start')">Play again</button>`:'Waiting for the host to deal again.')}</div>`:`
+ <div class=shelf>
+  <div class=handcap><b id=amount>Your hand &nbsp;<small>${hand.length} cards</small></b><span class=line></span>
+  ${canPick?`<button class="askAgain" onclick="requestCard()">Ask for a card</button>`:''}
+  <button id=declare ${hand.length&&!q&&!offer&&!collecting?'':'disabled'} onclick="declareSet()">${glyph('layers')}Declare set</button></div>
+  <div id=hand class="mine ${hand.length>9?'compact':''}">${groups.map(g=>`<div class=group><div class=pile>${six(g).filter(c=>hand.includes(c)).map(c=>`<button aria-label="${card(c)}" data-card="${c}" onclick="cardMenu(${g})">${face(c)}</button>`).join('')}</div><small>${describeSet(g)}</small></div>`).join('')||'No cards left'}</div></div>`}
+ ${host&&ps.some(p=>p.away)?'<div class=after><button class=link onclick="roster()">Manage offline players</button></div>':''}
+`
+ fitHand()
+}
+function fitHand(){
+ const hand=$('#hand'),arena=$('.arena')
+ if(!hand||!arena)return
+ const extra=hand.offsetHeight-(hand.querySelector('.group')?.offsetHeight||hand.offsetHeight)
+ arena.style.setProperty('--extra',Math.max(0,extra-8)+'px')
+}
+window.addEventListener('resize',fitHand)
+document.fonts.ready.then(fitHand)
+function describeSet(g){return ['Spades','Hearts','Clubs','Diamonds'][g>>1]+' · '+(g%2?'8–K':'A–6')}
+function roster(){
+ popup(s.practice?'Practice':'Room '+s.code,s.ps.map((p,j)=>`<div class="move"><b class="${color(j)}">${team(j)}</b><span>${nameOf(j)} · ${p.count}</span>${s.i===0&&p.away?`<button class=link onclick="replaceSeat(${j})">Replace with bot</button>`:''}</div>`).join('')+(s.practice?'':'<button class=link onclick="invite()">Copy invite link</button>')+'<button class=link onclick="leave()">Back to home</button>')
+}
+function scoreSheet(){
+ popup('Collected sets',s.sets.map((t,g)=>`<div class="move">${describeSet(g)}<span style="margin-left:auto" class="${t===null?'status':color(t)}">${t===null?'In play':team(t)}</span></div>`).join(''))
+}
+function recentMoves(){popup('Recent moves','<p>Latest first</p>'+s.log.map(t=>'<div class="move">'+esc(t)+'</div>').join(''))}
+function cardMenu(g){
+ if($('.askAgain')&&six(g).some(c=>!s.hand.includes(c)))requestCard(undefined,g)
+ else if($('#declare')?.disabled===false)declareSet(g)
+ else tell('Wait for the current move to finish.')
 }
 function showMove(prev){
+ if(s.phase==='play'&&s.turn===s.i&&prev?.turn!==s.i)chat.close(false)
  const q=s.pending,reply=s.lastReply
  if(prev?.phase!=='play'&&s.phase==='play'&&s.log.length===1){
   document.querySelectorAll('.celebration').forEach(el=>el.remove())
@@ -213,7 +272,7 @@ function flipCard(el,delay=0){
 function dealCards(){
  if(reduceMotion())return
  const table=$('.table').getBoundingClientRect()
- document.querySelectorAll('.mine .card').forEach((el,k)=>{
+ document.querySelectorAll('.mine button').forEach((el,k)=>{
   const b=el.getBoundingClientRect()
   const dx=innerWidth/2-b.left-b.width/2,dy=table.top-b.top
   el.animate([{transform:`translate(${dx}px,${dy}px) scale(.45) rotate(-18deg)`,opacity:0},
@@ -295,13 +354,15 @@ function flyCard(from,to,c){
 }
 
 function replaceSeat(j){if(confirm('Permanently replace this offline player with a bot?'))api('replace',{j})}
-function requestCard(opponent){
+function requestCard(opponent,first){
  const key='nap-opponents-'+s.code+'-'+s.i
  const recent=(sessionStorage.getItem(key)||'').split('').map(Number)
  const eligible=[...new Set([...recent,...six(0)])].filter(j=>j%2!==s.i%2&&s.ps[j]?.count)
  const options=eligible.map(j=>`<option value=${j}>${esc(s.ps[j].name)} · ${s.ps[j].count} cards</option>`).join('')
- popup('Ask for a card',`<label>Opponent<select id=target>${options}</select></label>
- <p>Tap a missing card to ask for it.</p>${s.sets.map((x,g)=>s.hand.some(c=>group(c)===g)?`<div class=hand>${six(g).filter(c=>!s.hand.includes(c)).map(c=>tile(c,`onclick="api('ask',{j:+$('#target').value,c:${c}})"`)).join('')}</div>`:'').join('')}`)
+ const groups=s.sets.flatMap((_,g)=>s.hand.some(c=>group(c)===g)&&six(g).some(c=>!s.hand.includes(c))?[g]:[])
+ if(first!=null)groups.sort((a,b)=>Number(b===first)-Number(a===first))
+ popup('Ask for a card',`<div class="row"><span class="status">Choose a missing card</span><select aria-label="Opponent" id=target>${options}</select></div>
+ ${groups.map(g=>`<b>${describeSet(g)}</b><div class="rail">${six(g).map(c=>`<button class="choice s${c/12|0}" data-card="${c}" aria-label="${card(c)}" ${s.hand.includes(c)?'disabled':`onclick="api('ask',{j:+$('#target').value,c:${c}})"`}>${card(c).slice(0,-1)}${suit(c/12|0)}</button>`).join('')}</div>`).join('')}<div class="status">Dimmed cards are already in your hand.</div>`)
  const target=$('#target')
  target.onchange=()=>{
   const chosen=target.value
@@ -314,15 +375,16 @@ function requestCard(opponent){
   target.onchange()
  }
 }
-function declareSet(){
+function declareSet(first){
  const held=[...new Set(s.hand.map(group))].sort((a,b)=>a-b)
  if(!held.length)return
  popup('Declare set',`<form><label>Choose a set from your hand<select id=group onchange="previewSet()">${held.map(g=>`<option value=${g}>${setName(g)}</option>`).join('')}</select></label>
  <div id=preview></div>
  <div>If <strong>${team(s.i)}</strong> holds all six cards together, your team scores. Otherwise <strong>${team(1-s.i%2)}</strong> scores.</div>
  <button class=primary>Confirm declaration</button></form>`)
+ if(held.includes(first))$('#group').value=first
  previewSet()
- $('form').onsubmit=e=>{e.preventDefault();api('claim',{g:+$('#group').value})}
+ $('dialog form').onsubmit=e=>{e.preventDefault();api('claim',{g:+$('#group').value})}
 }
 function previewSet(){
  const g=+$('#group').value

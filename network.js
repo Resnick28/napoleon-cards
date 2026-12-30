@@ -210,7 +210,7 @@ function think(r){
  if(play?.g!=null)return claim(r,r.turn,play.g)
  if(play)ask(r,r.turn,play.j,play.c)
 }
-function action({op,code,key,name,j,c,g,practice,id,yes,limit}){
+function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after}){
  if(op==='create'){
  check(rooms.size<1500,'Table limit reached.')
  do{code=Array.from({length:6},()=>pick('ABCDEFGHJKLMNPQRSTUVWXYZ23456789')).join('')}while(rooms.has(code))
@@ -226,6 +226,7 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit}){
  check(r.phase==='lobby'&&ps.length<6,'This room is full or already playing.')
  const p=player(name)
  check(!ps.some(a=>a.name.toLowerCase()===p.name.toLowerCase()),'That name is taken.')
+ p.chatStart=r.chatSeq||0
  ps.push(p);key=p.key
  }
  const i=ps.findIndex(p=>!p.bot&&p.key===key)
@@ -235,6 +236,16 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit}){
  if(expire(r)){
   save()
   check(!['ask','claim','answer'].includes(op),'Time is up.')
+ }
+ if(op==='chat'){
+  check(typeof text==='string'&&text.trim().length>0&&text.length<=240,'Enter up to 240 characters.')
+  const p=ps[i]
+  check(!p.sentAt||Date.now()-p.sentAt>=350,'Wait a moment before sending another message.')
+  p.sentAt=Date.now()
+  p.chatId??=crypto.randomUUID()
+  r.chatSeq=(r.chatSeq||0)+1
+  const message={seq:r.chatSeq,at:p.sentAt,name:p.name,author:p.chatId,text:text.trim()}
+  r.chat=[...(r.chat||[]),message].slice(-40)
  }
  if(op==='timer'){
   check(i===0&&r.phase!=='play','Only the host can set the timer between rounds.')
@@ -266,7 +277,9 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit}){
  check(r.phase==='play','Round ended.')
  if(op==='ask')ask(r,i,j,c);else claim(r,i,g)
  }
- return {code,key,i,lastSet:r.lastSet,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ const cursor=Math.max(ps[i].chatStart||0,Number.isSafeInteger(after)?after:0)
+ const messages=(r.chat||[]).filter(m=>m.seq>cursor).map(({author,...message})=>({...message,mine:author===ps[i].chatId}))
+ return {code,key,i,messages,practice:!!r.practice,lastSet:r.lastSet,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)
@@ -305,7 +318,7 @@ function receive(event){
  if(!plain)return
  const {id,data,result,at}=JSON.parse(new TextDecoder().decode(plain))
  if(hostCode){
- if(!Number.isFinite(at)||Math.abs(Date.now()-at)>300000||recent.has(id)||typeof id!=='string'||!['join','poll','ask','answer','claim','take','leave'].includes(data?.op))return
+ if(!Number.isFinite(at)||Math.abs(Date.now()-at)>300000||recent.has(id)||typeof id!=='string'||!['join','poll','ask','answer','claim','take','leave','chat'].includes(data?.op))return
  recent.add(id)
  if(recent.size>4096)recent.delete(recent.values().next().value)
  transmit(m.from,{id,result:run({...data,code:hostCode})})
