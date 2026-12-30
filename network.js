@@ -11,7 +11,26 @@ function player(name,bot=false){
  check(typeof name==='string'&&name.trim()&&name.length<=18,'Enter a name up to 18 characters.')
  return {name:name.trim(),bot,key:randomBytes(24).toString('hex'),seen:Date.now(),hand:[]}
 }
-function log(r,s){r.log=[s,...r.log].slice(0,12);r.next=Date.now()+2700}
+const BOT_PAUSE=4500, BOT_CONFIRM=4000
+function clock(r){
+ const actor=r.pending?.j??r.turn
+ r.next=Date.now()+(r.pending?BOT_CONFIRM:BOT_PAUSE)
+ r.deadline=r.phase==='play'&&r.limit&&!r.ps[actor].bot?Date.now()+1000*r.limit:null
+}
+function log(r,s){r.log=[s,...r.log].slice(0,12);clock(r)}
+function expire(r){
+ if(r.phase!=='play'||!r.deadline||Date.now()<r.deadline)return false
+ if(r.pending){
+  const {j,id,c}=r.pending
+  answer(r,j,id,r.ps[j].hand.includes(c))
+  r.log[0]+=' (auto-confirmed)'
+ }else{
+  const from=r.turn
+  r.turn=six(0).map(k=>(from+k+1)%6).find(j=>r.ps[j].hand.length)
+  log(r,r.ps[from].name+' ran out of time. '+r.ps[r.turn].name+' plays next.')
+ }
+ return true
+}
 function fillBots(ps){
  const names=['Mira','Leo','Nina','Sam','Ivy','Arun']
  for(const name of names){
@@ -31,7 +50,7 @@ function ask(r,i,j,c){
  check(Number.isInteger(j)&&b?.hand.length&&i%2!==j%2,'Choose an opponent with cards.')
  check(Number.isInteger(c)&&c>=0&&c<48&&!a.hand.includes(c)&&a.hand.some(x=>group(x)===group(c)),'Ask for a missing card in a set you hold.')
  r.pending={id:crypto.randomUUID(),i,j,c}
- r.next=Date.now()+2800
+ clock(r)
 }
 function answer(r,who,id,yes){
  const q=r.pending
@@ -59,12 +78,12 @@ function claim(r,i,g){
  r.stale=r.steps=0
  const winner=r.sets[g]=ok?i%2:1-i%2
  for(const p of r.ps)p.hand=p.hand.filter(x=>group(x)!==g)
- log(r,r.ps[i].name+(ok?' claimed ':' misdeclared ')+setName(g)+' — '+teams[winner]+' scores.')
  if(r.sets.every(x=>x!==null))r.phase='done'
  else if(!r.ps[r.turn].hand.length){
  const active=six(0).filter(j=>r.ps[j].hand.length)
  r.turn=active.find(j=>j%2===r.turn%2)??active[0]
  }
+ log(r,r.ps[i].name+(ok?' claimed ':' misdeclared ')+setName(g)+' — '+teams[winner]+' scores.')
 }
 // Only the acting bot's own cards and observations visible at the table enter this function.
 function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,active}){
@@ -153,7 +172,7 @@ function think(r){
  if(play?.g!=null)return claim(r,r.turn,play.g)
  if(play)ask(r,r.turn,play.j,play.c)
 }
-function action({op,code,key,name,j,c,g,practice,id,yes}){
+function action({op,code,key,name,j,c,g,practice,id,yes,limit}){
  if(op==='create'){
  check(rooms.size<1500,'Table limit reached.')
  do{code=Array.from({length:6},()=>pick('ABCDEFGHJKLMNPQRSTUVWXYZ23456789')).join('')}while(rooms.has(code))
@@ -175,6 +194,15 @@ function action({op,code,key,name,j,c,g,practice,id,yes}){
  check(i>=0,'Seat unavailable.')
  r.seen=ps[i].seen=Date.now()
  const away=p=>!p.bot&&Date.now()-p.seen>30000
+ if(expire(r)){
+  save()
+  check(!['ask','claim','answer'].includes(op),'Time is up.')
+ }
+ if(op==='timer'){
+  check(i===0&&r.phase!=='play','Only the host can set the timer between rounds.')
+  check([0,15,30,45,60].includes(limit),'Unknown time limit.')
+  r.limit=limit
+ }
  if(op==='fill'){
  check(i===0&&r.phase==='lobby','Only the host can add bots before the deal.')
  fillBots(ps)
@@ -188,7 +216,7 @@ function action({op,code,key,name,j,c,g,practice,id,yes}){
  }
  if(op==='swap'||op==='remove'||op==='replace'){
  check(!i&&Number.isInteger(j)&&j>0&&ps[j])
- if(op==='replace'){check(r.phase!=='lobby'&&away(ps[j]));Object.assign(ps[j],{bot:true,key:null})}
+ if(op==='replace'){check(r.phase!=='lobby'&&away(ps[j]));Object.assign(ps[j],{bot:true,key:null});if((r.pending?.j??r.turn)===j)clock(r)}
  else{check(r.phase==='lobby');if(op==='remove')ps.splice(j,1);else{check(j>1);[ps[j-1],ps[j]]=[ps[j],ps[j-1]]}}
  }
  if(op==='start'){check(!i&&ps.length===6&&r.phase!=='play');deal(r)}
@@ -198,11 +226,12 @@ function action({op,code,key,name,j,c,g,practice,id,yes}){
  check(r.phase==='play','Round ended.')
  if(op==='ask')ask(r,i,j,c);else claim(r,i,g)
  }
- return {code,key,i,phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ return {code,key,i,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)
- else if(r.phase==='play'&&Date.now()>r.next&&Date.now()-r.seen<60000){r.next=Date.now()+1500;think(r);save()}
+ else if(expire(r))save()
+ else if(r.phase==='play'&&Date.now()>r.next&&Date.now()-r.seen<60000){r.next=Date.now()+BOT_PAUSE;think(r);save()}
 }},300)
 let hostCode,socket,identity,publicId,server,opening,waiting,discovery
 const bytes=s=>Uint8Array.from(atob(s),ch=>ch.charCodeAt(0))

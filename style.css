@@ -85,3 +85,9 @@ form:has(.row){gap:9px}
 .askSeat:hover:enabled{transform:none}
 .seat:has(.askSeat:hover),.seat:has(.askSeat:focus-visible){border-color:var(--gold);background:#ffe4aa1a}
 .seat .link{position:relative}
+.timerSettings{margin:14px auto;max-width:340px}
+.timerSettings label{display:flex;align-items:center;justify-content:center;gap:16px}
+.timerSettings select{width:155px;padding:10px 14px}
+.timerSettings small{display:block;margin-top:9px;color:#ece5d2}
+.countdown:not([hidden]){display:block;width:fit-content;margin:0 auto 10px;padding:5px 14px;border-radius:18px;background:#ffdf9b;color:#14372a;font-weight:bold;font-variant-numeric:tabular-nums}
+.countdown.urgent{background:#ffb49f;color:#531e0c}
