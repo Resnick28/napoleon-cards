@@ -155,13 +155,17 @@ function showExchange(reply){
  exchangeTimer=setTimeout(()=>{if(status.isConnected)status.innerHTML=original},3200)
 }
 function leaderboard(result){
- const ranked=s.stats.map((row,i)=>({...row,i,rate:row.asked?row.correct/row.asked:0}))
+ const ranked=s.stats.flatMap((row,i)=>{
+  const players=row.substitute?[row,row.substitute]:[row]
+  return players.map(p=>({...p,i,sub:p===row.substitute,rate:p.asked?p.correct/p.asked:0}))
+ })
  ranked.sort((a,b)=>b.correct-a.correct||b.rate-a.rate||a.i-b.i)
  let rank=0
- const rows=ranked.map(({i,asked,correct,certain,rate},k)=>{
+ const rows=ranked.map(({i,name,bot,sub,asked,correct,certain,rate},k)=>{
   if(!k||correct!==ranked[k-1].correct||rate!==ranked[k-1].rate)rank=k+1
-  const p=s.ps[i]
-  return `<tr class="${i===s.i?'myStats':''}"><th scope=row><div><span class=position>${rank}</span>${portrait(i)}<span class="${color(i)}">${esc(p.name)}<small>${i===s.i?'You':p.bot?'Bot':team(i)}</small></span></div></th>
+  const mine=i===s.i&&!sub
+  const label=mine?'You':sub?'Substitute bot':(bot??s.ps[i].bot)?'Bot':team(i)
+  return `<tr class="${mine?'myStats':''}"><th scope=row><div><span class=position>${rank}</span>${portrait(i)}<span class="${color(i)}">${esc(name??s.ps[i].name)}<small>${label}</small></span></div></th>
    <td>${asked}</td><td><b>${correct}</b><small>${asked?Math.round(rate*100)+'%':'—'}</small></td><td>${certain}</td><td>${correct-certain}</td></tr>`
  }).join('')
  return `<section class=roundEnd>
@@ -169,7 +173,7 @@ function leaderboard(result){
  <div class=standings><h2>${glyph('trophy')} Round leaderboard</h2>
  <table aria-label="Round leaderboard"><thead><tr><th>Player</th><th>Asked</th><th>Correct</th><th>Certain</th><th>Guesses</th></tr></thead><tbody>${rows}</tbody></table>
  <p><b>Certain</b> and <b>Guesses</b> split the correct asks. Certain means the target was the only possible holder. A guess can be informed or lucky.</p>
- <details><summary>How is this scored?</summary><p>Most correct asks wins the ranking. Accuracy breaks ties. Declarations don’t count. We check the asker’s hand, public hand sizes and the clues available before each request. Humans can remember the full round. Bots use their selected memory limit.</p></details>
+ <details><summary>How is this scored?</summary><p>Most correct asks wins the ranking. Accuracy breaks ties. Declarations don’t count. We check the asker’s hand, public hand sizes and the clues available before each request. A possible deal must still have a set split between teams, or scoring would have started automatically. Humans can remember the full round. Bots use their selected memory limit. Substitute bots get their own row.</p></details>
  </div></section>`
 }
 function render(){

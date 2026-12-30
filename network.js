@@ -94,10 +94,13 @@ function fillBots(ps){
   if(!ps.some(p=>p.name.toLowerCase()===name.toLowerCase()))ps.push(player(name,true))
  }
 }
+function roundStats({name,bot}){
+ return {name,bot,asked:0,correct:0,certain:0}
+}
 function deal(r){
  const deck=Array.from({length:48},(_,i)=>i)
  for(const p of r.ps)p.hand=Array.from({length:8},()=>deck.splice(randomInt(deck.length),1)[0])
- Object.assign(r,{phase:'play',autoAt:null,offer:null,lastSet:null,collecting:null,pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],recent:[],stats:r.ps.map(()=>({asked:0,correct:0,certain:0})),known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
+ Object.assign(r,{phase:'play',autoAt:null,offer:null,lastSet:null,collecting:null,pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],recent:[],stats:r.ps.map(roundStats),misses:0,known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
  log(r,r.ps[r.turn].name+' starts the round.')
  scheduleEnd(r)
 }
@@ -114,7 +117,7 @@ function observe(memory,{i,j,c,yes}){
 }
 function playerView(r,me){
  const player=r.ps[me],level=r.level||'standard'
- const view={me,hand:player.hand,counts:r.ps.map(p=>p.hand.length),sets:r.sets,steps:r.steps||0}
+ const view={me,hand:player.hand,counts:r.ps.map(p=>p.hand.length),sets:r.sets,steps:r.steps||0,misses:r.misses||0}
  if(!player.bot||level==='hard'){
   return {...view,known:r.known,miss:r.miss,minimum:r.minimum||{},requests:r.requests||{},stale:r.stale||0}
  }
@@ -127,10 +130,11 @@ function playerView(r,me){
 function forcedAsk({me,hand,counts,sets,known,miss,minimum},target,card){
  if(known[card]!=null)return known[card]===target
  const groups=sets.flatMap((v,g)=>v===null?[g]:[])
- const unseen=[],free=counts.slice(),required={...minimum}
+ const unseen=[],free=counts.slice(),required={...minimum},fixed=sets.map(()=>0)
  for(const c of groups.flatMap(six)){
   const owner=hand.includes(c)?me:known[c]
   if(owner==null){unseen.push(c);continue}
+  fixed[group(c)]|=1<<(owner%2)
   free[owner]--
   const key=group(c)+':'+owner
   if(required[key])required[key]--
@@ -144,22 +148,43 @@ function forcedAsk({me,hand,counts,sets,known,miss,minimum},target,card){
   for(let n=0;n<free[j];n++)slots.push({j})
  }
  if(slots.length!==unseen.length)return false
- const options=unseen.map(c=>slots.flatMap(({j,g},idx)=>
-  (g==null||g===group(c))&&!miss[c+':'+j]&&!(c===card&&j===target)?[idx]:[]))
- options.sort((a,b)=>a.length-b.length)
- const assigned=Array(slots.length).fill(-1)
- function place(k,visited){
-  for(const index of options[k]){
-   if(visited[index])continue
-   visited[index]=true
-   if(assigned[index]===-1||place(assigned[index],visited)){
-    assigned[index]=k
-    return true
+ const options=unseen.map(c=>({g:group(c),slots:slots.flatMap(({j,g},idx)=>
+  (g==null||g===group(c))&&!miss[c+':'+j]&&!(c===card&&j===target)?[idx]:[])}))
+ options.sort((a,b)=>a.slots.length-b.slots.length)
+ const assigned=Array(slots.length)
+ function match(teams={}){
+  assigned.fill(-1)
+  function place(k,visited){
+   for(const index of options[k].slots){
+    if(visited[index]||(teams[k]!=null&&slots[index].j%2!==teams[k]))continue
+    visited[index]=true
+    if(assigned[index]===-1||place(assigned[index],visited)){
+     assigned[index]=k
+     return true
+    }
    }
+   return false
   }
-  return false
+  return options.every((_,k)=>place(k,[]))
  }
- return options.some((_,k)=>!place(k,[]))
+ if(!match())return true
+ // A live round proves at least one set is split. An all-whole matching
+ // would have auto-scored, but a different matching may still be playable.
+ const sides=fixed.slice()
+ assigned.forEach((k,index)=>sides[options[k].g]|=1<<(slots[index].j%2))
+ if(sides.includes(3))return false
+ for(const g of groups){
+  const ids=options.flatMap((o,k)=>o.g===g?[k]:[])
+  if(fixed[g]){
+   // One card on the opposite team from a fixed owner is enough.
+   for(const k of ids)if(match({[k]:fixed[g]===1?1:0}))return false
+  }else{
+   // Without a fixed owner, any split must separate one card from the first.
+   const [first,...others]=ids
+   for(const k of others)if(match({[first]:0,[k]:1})||match({[first]:1,[k]:0}))return false
+  }
+ }
+ return true
 }
 function ask(r,i,j,c){
  const a=r.ps[i],b=r.ps[j]
@@ -168,6 +193,8 @@ function ask(r,i,j,c){
  check(Number.isInteger(c)&&c>=0&&c<48&&!a.hand.includes(c)&&a.hand.some(x=>group(x)===group(c)),'Ask for a missing card in a set you hold.')
  r.pending={id:crypto.randomUUID(),i,j,c}
  // Keep the classification private until the round has ended.
+ // A bot may take over the seat before the answer arrives.
+ r.pendingSubstitute=!!r.stats?.[i]?.substitute
  r.pendingCertain=forcedAsk(playerView(r,i),j,c)
  clock(r)
 }
@@ -180,7 +207,8 @@ function answer(r,who,id,yes){
  r.pending=null
  r.lastReply={...q,yes}
  r.minimum??={};r.requests??={}
- const stats=r.stats?.[i]
+ const row=r.stats?.[i]
+ const stats=r.pendingSubstitute?row.substitute:row
  if(stats){
   stats.asked++
   if(yes){
@@ -189,6 +217,8 @@ function answer(r,who,id,yes){
   }
  }
  delete r.pendingCertain
+ delete r.pendingSubstitute
+ r.misses=yes?0:(r.misses||0)+1
  r.steps=(r.steps||0)+1
  r.stale=(r.known[c]!=null||r.miss[c+':'+j])?(r.stale||0)+1:0
  observe(r,r.lastReply)
@@ -208,7 +238,7 @@ function scoreSet(r,g,i){
  const side=auto?sources[0]%2:i%2
  const ok=sources.every(j=>j>=0&&j%2===side)
  check(!auto||ok,'This set is still split.')
- r.stale=r.steps=0
+ r.misses=r.stale=r.steps=0
  const winner=r.sets[g]=ok?side:1-side
  for(const p of r.ps)p.hand=p.hand.filter(x=>group(x)!==g)
  const id=crypto.randomUUID()
@@ -229,7 +259,8 @@ function scoreSet(r,g,i){
  log(r,action+setName(g)+' — '+teams[winner]+' scores.',null)
 }
 // Only the acting bot's own cards and observations visible at the table enter this function.
-function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,easy}){
+function decide(view){
+ const {me,hand,counts,sets,known,miss,minimum,requests,stale,steps,misses,easy}=view
  const seats=six(0),ally=j=>j%2===me%2
  const groups=sets.flatMap((v,g)=>v===null?[g]:[])
  const cards=groups.flatMap(six),possible={}
@@ -263,13 +294,12 @@ function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,eas
  }
  const slots=counts.slice()
  for(const c of cards)if(possible[c].length===1)slots[possible[c][0]]--
- const moves=[],fallback=[]
+ const moves=[]
  for(const g of new Set(hand.map(group))){
   const held=six(g).filter(c=>possible[c].every(ally)).length
   for(const c of six(g))if(!hand.includes(c)){
    for(const j of seats)if(!ally(j)&&counts[j]){
     const times=requests[c+':'+j]||0
-    fallback.push({j,c,score:-times+Math.random()})
     if(!possible[c].includes(j))continue
     const score=(possible[c].length===1?6:3/possible[c].length)+held*.5+
      (minimum[g+':'+j]||0)*.3-4*times+Math.random()*.25
@@ -278,7 +308,14 @@ function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,eas
   }
  }
  const best=a=>a.sort((x,y)=>y.score-x.score)[0]
- if(moves.length&&stale<5&&steps<24)return easy&&Math.random()<.6?pick(moves):best(moves)
+ // Count misses without extending the bot's memory of individual cards.
+ const stalled=misses>=counts.filter(Boolean).length
+ if(moves.length&&!stalled&&stale<5&&steps<24)return easy&&Math.random()<.6?pick(moves):best(moves)
+ // Prefer a known transfer over a risky declaration. In a short endgame,
+ // also check for guarantees implied by the automatic scoring rule.
+ const certain=moves.find(({c})=>possible[c].length===1)||
+  (groups.length<=2&&moves.find(({j,c})=>forcedAsk(view,j,c)))
+ if(certain)return certain
  // Estimate team possession using the remaining slots, without naming owners.
  let guess
  for(const g of new Set(hand.map(group))){
@@ -294,7 +331,9 @@ function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,eas
   if(score>0&&(!guess||score>guess.score))guess={g,score}
  }
  if(guess&&(!moves.length||guess.score>=.2||stale>=9||steps>=32))return guess
- return best(moves.length?moves:fallback)
+ // Vary the search when no declaration is justified. Never retry a
+ // card the available evidence rules out for that opponent.
+ return stalled?pick(moves):best(moves)
 }
 function think(r){
  if(r.collecting||r.autoAt)return
@@ -399,7 +438,15 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic,lev
  }
  if(op==='swap'||op==='remove'||op==='replace'){
  check(!i&&Number.isInteger(j)&&j>0&&ps[j])
- if(op==='replace'){check(r.phase!=='lobby'&&away(ps[j]));Object.assign(ps[j],{bot:true,key:null});if((r.pending?.j??r.turn)===j)clock(r)}
+ if(op==='replace'){
+  check(r.phase!=='lobby'&&away(ps[j]))
+  const row=r.stats?.[j]
+  // Saved games from before participant snapshots have counters only.
+  if(row&&row.bot==null)Object.assign(row,{name:ps[j].name,bot:false})
+  Object.assign(ps[j],{bot:true,key:null})
+  if(row&&r.phase==='play')row.substitute=roundStats(ps[j])
+  if((r.pending?.j??r.turn)===j)clock(r)
+ }
  else{check(r.phase==='lobby');if(op==='remove')ps.splice(j,1);else{check(j>1);[ps[j-1],ps[j]]=[ps[j],ps[j-1]]}}
  }
  if(r.autoAt)check(!['start','ask','answer','claim','take'].includes(op),'The remaining sets are being scored.')
