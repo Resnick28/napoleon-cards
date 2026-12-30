@@ -27,7 +27,17 @@ function clock(r){
  r.next=Date.now()+(r.pending?BOT_CONFIRM:BOT_PAUSE)
  r.deadline=r.phase==='play'&&r.limit&&!r.ps[actor].bot?Date.now()+1000*r.limit:null
 }
-function log(r,s){r.log=[s,...r.log].slice(0,12);clock(r)}
+const levels=['easy','standard','hard']
+function log(r,s,move){
+ r.notice=s
+ // Only completed asks and declarations count as moves. A declaration
+ // occupies a slot without supplying any clues about the remaining cards.
+ if(move!==undefined){
+  r.log=[s,...r.log].slice(0,3)
+  r.recent=[move,...(r.recent||[])].slice(0,3)
+ }
+ clock(r)
+}
 function takeTurn(r,i,id,timed=false){
  check(r.offer&&r.offer.id===id&&!r.collecting,'That turn has already been taken.')
  check(r.offer.seats.includes(i)&&r.ps[i].hand.length,'This turn belongs to the scoring team.')
@@ -69,7 +79,7 @@ function expire(r){
  }else if(r.pending){
   const {j,id,c}=r.pending
   answer(r,j,id,r.ps[j].hand.includes(c))
-  r.log[0]+=' (auto-confirmed)'
+  r.notice=r.log[0]+=' (auto-confirmed)'
  }else{
   const from=r.turn
   r.turn=six(0).map(k=>(from+k+1)%6).find(j=>r.ps[j].hand.length)
@@ -87,9 +97,69 @@ function fillBots(ps){
 function deal(r){
  const deck=Array.from({length:48},(_,i)=>i)
  for(const p of r.ps)p.hand=Array.from({length:8},()=>deck.splice(randomInt(deck.length),1)[0])
- Object.assign(r,{phase:'play',autoAt:null,offer:null,lastSet:null,collecting:null,pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
+ Object.assign(r,{phase:'play',autoAt:null,offer:null,lastSet:null,collecting:null,pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],recent:[],stats:r.ps.map(()=>({asked:0,correct:0,certain:0})),known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
  log(r,r.ps[r.turn].name+' starts the round.')
  scheduleEnd(r)
+}
+// A view contains only the asker's own hand, public counts and observed moves.
+function observe(memory,{i,j,c,yes}){
+ const a=group(c)+':'+i,b=group(c)+':'+j,target=c+':'+j
+ const {known,miss,minimum,requests}=memory
+ minimum[a]=Math.max(1,minimum[a]||0)+Number(yes)
+ if(yes)minimum[b]=Math.max(0,(minimum[b]||0)-1)
+ requests[target]=(requests[target]||0)+1
+ miss[c+':'+i]=true
+ if(yes)known[c]=i
+ else miss[target]=true
+}
+function playerView(r,me){
+ const player=r.ps[me],level=r.level||'standard'
+ const view={me,hand:player.hand,counts:r.ps.map(p=>p.hand.length),sets:r.sets,steps:r.steps||0}
+ if(!player.bot||level==='hard'){
+  return {...view,known:r.known,miss:r.miss,minimum:r.minimum||{},requests:r.requests||{},stale:r.stale||0}
+ }
+ const memory={known:{},miss:{},minimum:{},requests:{}}
+ for(const move of (r.recent||[]).slice(0,level==='easy'?1:3).reverse())if(move)observe(memory,move)
+ return {...view,...memory,stale:0,easy:level==='easy'}
+}
+// Could the public facts fit a deal in which the target does NOT hold this card?
+// Reserve seats' required set counts first, then match unseen cards to free slots.
+function forcedAsk({me,hand,counts,sets,known,miss,minimum},target,card){
+ if(known[card]!=null)return known[card]===target
+ const groups=sets.flatMap((v,g)=>v===null?[g]:[])
+ const unseen=[],free=counts.slice(),required={...minimum}
+ for(const c of groups.flatMap(six)){
+  const owner=hand.includes(c)?me:known[c]
+  if(owner==null){unseen.push(c);continue}
+  free[owner]--
+  const key=group(c)+':'+owner
+  if(required[key])required[key]--
+ }
+ const slots=[]
+ for(let j=0;j<counts.length;j++){
+  for(const g of groups)for(let n=required[g+':'+j]||0;n>0;n--){
+   slots.push({j,g});free[j]--
+  }
+  if(free[j]<0)return false
+  for(let n=0;n<free[j];n++)slots.push({j})
+ }
+ if(slots.length!==unseen.length)return false
+ const options=unseen.map(c=>slots.flatMap(({j,g},idx)=>
+  (g==null||g===group(c))&&!miss[c+':'+j]&&!(c===card&&j===target)?[idx]:[]))
+ options.sort((a,b)=>a.length-b.length)
+ const assigned=Array(slots.length).fill(-1)
+ function place(k,visited){
+  for(const index of options[k]){
+   if(visited[index])continue
+   visited[index]=true
+   if(assigned[index]===-1||place(assigned[index],visited)){
+    assigned[index]=k
+    return true
+   }
+  }
+  return false
+ }
+ return options.some((_,k)=>!place(k,[]))
 }
 function ask(r,i,j,c){
  const a=r.ps[i],b=r.ps[j]
@@ -97,6 +167,8 @@ function ask(r,i,j,c){
  check(Number.isInteger(j)&&b?.hand.length&&i%2!==j%2,'Choose an opponent with cards.')
  check(Number.isInteger(c)&&c>=0&&c<48&&!a.hand.includes(c)&&a.hand.some(x=>group(x)===group(c)),'Ask for a missing card in a set you hold.')
  r.pending={id:crypto.randomUUID(),i,j,c}
+ // Keep the classification private until the round has ended.
+ r.pendingCertain=forcedAsk(playerView(r,i),j,c)
  clock(r)
 }
 function answer(r,who,id,yes){
@@ -108,16 +180,21 @@ function answer(r,who,id,yes){
  r.pending=null
  r.lastReply={...q,yes}
  r.minimum??={};r.requests??={}
- const asker=group(c)+':'+i,responder=group(c)+':'+j,asked=c+':'+j
- r.minimum[asker]=Math.max(1,r.minimum[asker]||0)+Number(yes)
- if(yes)r.minimum[responder]=Math.max(0,(r.minimum[responder]||0)-1)
+ const stats=r.stats?.[i]
+ if(stats){
+  stats.asked++
+  if(yes){
+   stats.correct++
+   if(r.pendingCertain)stats.certain++
+  }
+ }
+ delete r.pendingCertain
  r.steps=(r.steps||0)+1
- r.stale=(r.known[c]!=null||r.miss[asked])?(r.stale||0)+1:0
- r.requests[asked]=(r.requests[asked]||0)+1
- r.miss[c+':'+i]=true
- if(k>=0){b.hand.splice(k,1);a.hand.push(c);r.known[c]=i}
- else{r.turn=j;r.miss[c+':'+j]=true}
- log(r,a.name+' asked '+b.name+' for '+card(c)+(k<0?' — no.':' — yes!'))
+ r.stale=(r.known[c]!=null||r.miss[c+':'+j])?(r.stale||0)+1:0
+ observe(r,r.lastReply)
+ if(yes){b.hand.splice(k,1);a.hand.push(c)}
+ else r.turn=j
+ log(r,a.name+' asked '+b.name+' for '+card(c)+(k<0?' — no.':' — yes!'),{i,j,c,yes})
  scheduleEnd(r)
 }
 function claim(r,i,g){
@@ -149,10 +226,10 @@ function scoreSet(r,g,i){
   }
  }
  const action=auto?'Auto-declared ':r.ps[i].name+(ok?' claimed ':' misdeclared ')
- log(r,action+setName(g)+' — '+teams[winner]+' scores.')
+ log(r,action+setName(g)+' — '+teams[winner]+' scores.',null)
 }
 // Only the acting bot's own cards and observations visible at the table enter this function.
-function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps}){
+function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,easy}){
  const seats=six(0),ally=j=>j%2===me%2
  const groups=sets.flatMap((v,g)=>v===null?[g]:[])
  const cards=groups.flatMap(six),possible={}
@@ -201,7 +278,7 @@ function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps}){
   }
  }
  const best=a=>a.sort((x,y)=>y.score-x.score)[0]
- if(moves.length&&stale<5&&steps<24)return best(moves)
+ if(moves.length&&stale<5&&steps<24)return easy&&Math.random()<.6?pick(moves):best(moves)
  // Estimate team possession using the remaining slots, without naming owners.
  let guess
  for(const g of new Set(hand.map(group))){
@@ -233,9 +310,7 @@ function think(r){
  }
  const me=r.turn
  if(!r.ps[me]?.bot)return
- const counts=r.ps.map(p=>p.hand.length)
- const {sets,known,miss,minimum={},requests={},stale=0,steps=0}=r
- const play=decide({me,hand:r.ps[me].hand,counts,sets,known,miss,minimum,requests,stale,steps})
+ const play=decide(playerView(r,me))
  if(play?.g!=null)return claim(r,r.turn,play.g)
  if(play)ask(r,r.turn,play.j,play.c)
 }
@@ -263,11 +338,12 @@ function voiceRoster(r,player,origin,mic){
  if(!checking.length)restoringVoice.delete(r)
  return {voices,checking}
 }
-function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic},origin){
+function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic,level},origin){
  if(op==='create'){
  check(rooms.size<1500,'Table limit reached.')
  do{code=Array.from({length:6},()=>pick('ABCDEFGHJKLMNPQRSTUVWXYZ23456789')).join('')}while(rooms.has(code))
- const p=player(name),r={ps:[p],phase:'lobby',seen:Date.now(),code,practice:!!practice}
+ check(level===undefined||levels.includes(level),'Unknown bot difficulty.')
+ const p=player(name),r={level:level||'standard',ps:[p],phase:'lobby',seen:Date.now(),code,practice:!!practice}
  rooms.set(code,r)
  if(practice){fillBots(r.ps);deal(r)}
  key=p.key
@@ -299,6 +375,11 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic},or
   r.chatSeq=(r.chatSeq||0)+1
   const message={seq:r.chatSeq,at:p.sentAt,name:p.name,author:p.chatId,text:text.trim()}
   r.chat=[...(r.chat||[]),message].slice(-40)
+ }
+ if(op==='difficulty'){
+  check(i===0&&r.phase!=='play'&&!r.collecting,'Only the host can set difficulty before a deal.')
+  check(levels.includes(level),'Unknown bot difficulty.')
+  r.level=level
  }
  if(op==='timer'){
   check(i===0&&r.phase!=='play','Only the host can set the timer between rounds.')
@@ -333,7 +414,7 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic},or
  }
  const cursor=Math.max(ps[i].chatStart||0,Number.isSafeInteger(after)?after:0)
  const messages=(r.chat||[]).filter(m=>m.seq>cursor).map(({author,...message})=>({...message,mine:author===ps[i].chatId}))
- return {code,key,i,...voiceRoster(r,ps[i],origin,mic),messages,practice:!!r.practice,lastSet:r.lastSet,autoAt:r.autoAt,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ return {code,key,i,...voiceRoster(r,ps[i],origin,mic),messages,practice:!!r.practice,lastSet:r.lastSet,autoAt:r.autoAt,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log?.slice(0,3),notice:r.notice,level:r.level||'standard',stats:r.phase==='done'?r.stats:undefined,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)

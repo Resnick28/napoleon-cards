@@ -450,3 +450,44 @@ dialog .question .exchange .face{--card:inherit}
  dialog .party small{font-size:11px}
  dialog .exchange{gap:3px}
 }
+
+.botSetting select{width:min(188px,53vw);padding:10px 7px}
+dialog .botSetting{margin:0;max-width:none}
+dialog .botSetting label{display:grid;gap:8px}
+dialog .botSetting select{width:100%}
+.roundEnd{max-width:710px;margin:0 auto}
+.roundEnd #status{text-align:center;margin:5px 0 17px}
+.roundEnd #status p{font-size:21px;color:var(--shine);margin:5px}
+.roundEnd h1{font-size:clamp(32px,5vh,52px)}
+.standings{border:1px solid #f7cf803f;background:#082a22e6;border-radius:20px;padding:19px 24px;box-shadow:0 8px 36px #00160e45}
+.standings h2{font-size:27px;display:flex;gap:10px;align-items:center}
+.standings h2 svg{color:var(--shine);width:23px;height:23px}
+.standings table{width:100%;border-collapse:collapse;margin:12px 0;font-variant-numeric:tabular-nums;text-align:center}
+.standings th,.standings td{padding:7px 4px;border-bottom:1px solid #ffffff17}
+.standings thead th{font-size:13px;color:var(--quiet)}
+.standings th:first-child{text-align:left;width:39%}
+.standings tbody th div{display:flex;gap:9px;align-items:center}
+.standings .position{width:17px;text-align:center;color:var(--quiet);font-weight:500}
+.standings .portrait{width:33px;height:33px;flex:none;border-radius:50%}
+.standings th span:last-child{overflow-wrap:anywhere}
+.standings small{display:block;color:var(--quiet);font-size:12px;font-weight:500}
+.standings tbody tr:first-child .position,.standings td b{color:var(--shine)}
+.myStats{background:#fff4b80b}
+.standings p,.standings summary{font-size:14px;line-height:1.45;color:var(--quiet);margin:8px 0}
+.standings summary{cursor:pointer;color:var(--shine);margin-bottom:0}
+.standings b{color:var(--text)}
+@media(max-width:550px){
+ .standings{padding:13px 9px;border-radius:15px}
+ .standings h2{font-size:23px;gap:7px}
+ .standings table{font-size:13px;table-layout:fixed}
+ .standings th,.standings td{padding:7px 1px}
+ .standings th:first-child{width:36%}
+ .standings thead th{font-size:clamp(10px,2.9vw,12px)}
+ .standings tbody th div{gap:4px}
+ .standings .position{width:12px;flex:none}
+ .standings .portrait{width:23px;height:23px}
+ .standings p,.standings summary{font-size:13px}
+ .standings small{font-size:11px}
+ .roundEnd #status .divider{display:none}
+}
+@media(max-width:370px){.standings .portrait{display:none}.botSetting label{gap:6px;font-size:14px}}
