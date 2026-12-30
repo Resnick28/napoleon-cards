@@ -79,3 +79,9 @@ form:has(.row){gap:9px}
 @keyframes glow{50%{box-shadow:0 0 26px #ffe095;background-color:#836c21}}
 @media(prefers-reduced-motion:no-preference){.landed,.received{animation:glow 1s ease-out}.received{animation-delay:1s}}
 @media(max-width:640px){.mine .card{width:20%;max-width:76px;font-size:clamp(20px,6vw,27px)}.badge{font-size:12px;padding:2px 6px}.seat{min-height:79px}.table p{margin:10px auto}.hand{gap:6px}dialog .hand .card{width:17%;font-size:17px}.table button{font-size:14px}}
+.seat:has(.askSeat){position:relative;border-color:#ffdd9466}
+.askSeat{border:0;padding:1px 12px;font-size:13px;line-height:18px;background:#ffdb8e1f;color:#ffdc96}
+.askSeat::after{content:"";position:absolute;inset:0;border-radius:18px}
+.askSeat:hover:enabled{transform:none}
+.seat:has(.askSeat:hover),.seat:has(.askSeat:focus-visible){border-color:var(--gold);background:#ffe4aa1a}
+.seat .link{position:relative}

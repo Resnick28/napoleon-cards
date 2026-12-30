@@ -85,7 +85,7 @@ function render(){
  const q=s.pending
  const opened=$('details')?.open
  main.innerHTML=`<div class=score><b class=gold>Gold · ${a}</b><span>Room ${code}</span><b class=blue>Blue · ${b}</b></div>
- <div class=grid>${[4,3,2,5,0,1].map(offset=>{const j=(i+offset)%6,p=ps[j];return `<div id="seat${j}" class="seat ${color(j)} ${!done&&turn===j?'active':''} ${q?.j===j?'answering':''}">${!done&&turn===j?'<b class=badge>'+(mine?'Your turn':'Asking')+'</b>':q?.j===j?'<b class=badge>Answering</b>':''}${nameOf(j)}<small>${team(j)} · ${p.count} cards</small>${host&&p.away?`<button class=link onclick="replaceSeat(${j})">Replace with bot</button>`:''}</div>`}).join('')}</div>
+ <div class=grid>${[4,3,2,5,0,1].map(offset=>{const j=(i+offset)%6,p=ps[j],canAsk=mine&&available&&!done&&!q&&j%2!==i%2&&p.count>0;return `<div id="seat${j}" class="seat ${color(j)} ${!done&&turn===j?'active':''} ${q?.j===j?'answering':''}">${!done&&turn===j?'<b class=badge>'+(mine?'Your turn':'Asking')+'</b>':q?.j===j?'<b class=badge>Answering</b>':''}${nameOf(j)}<small>${team(j)} · ${p.count} cards</small>${canAsk?`<button class=askSeat aria-label="Ask ${esc(p.name)} for a card" onclick="requestCard(${j})">Ask</button>`:''}${host&&p.away?`<button class=link onclick="replaceSeat(${j})">Replace with bot</button>`:''}</div>`}).join('')}</div>
  <div class="panel table"><h2 id=status aria-live=polite>${q?esc(ps[q.i].name)+' asks '+esc(ps[q.j].name):done?a===b?'Draw!':team(a>b?0:1)+' wins!':mine?available?'Your turn':'Declare a set':esc(ps[turn].name)+'’s turn'}</h2>
  ${q?`<div class=waiting>${tile(q.c)}<div>Do you have the ${card(q.c)}?<br><strong>Waiting for ${esc(ps[q.j].name)}…</strong></div></div>`:`<p>${esc(log[0])}</p>`}
  ${q?'':done?host?`<button class=primary onclick="api('start')">Play again</button>`:'Waiting for the host to deal again.':`<button class=primary onclick="requestCard()" ${mine&&available?'':'disabled'}>Ask for a card</button> <button ${hand.length?"":"disabled"} onclick="declareSet()">Declare set</button>`}</div>
@@ -163,7 +163,7 @@ function flyCard(from,to,c){
 }
 
 function replaceSeat(j){if(confirm('Permanently replace this offline player with a bot?'))api('replace',{j})}
-function requestCard(){
+function requestCard(opponent){
  const key='nap-opponents-'+s.code+'-'+s.i
  const recent=(sessionStorage.getItem(key)||'').split('').map(Number)
  const eligible=[...new Set([...recent,...six(0)])].filter(j=>j%2!==s.i%2&&s.ps[j]?.count)
@@ -176,6 +176,10 @@ function requestCard(){
   target.prepend(target.selectedOptions[0])
   target.value=chosen
   sessionStorage.setItem(key,Array.from(target.options,o=>o.value).join(''))
+ }
+ if(eligible.includes(opponent)){
+  target.value=String(opponent)
+  target.onchange()
  }
 }
 function declareSet(){
