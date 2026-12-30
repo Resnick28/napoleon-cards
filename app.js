@@ -26,6 +26,7 @@ function tick(){
 setInterval(tick,200)
 function popup(title,content){
  chat.close(false)
+ voice.close()
  d.innerHTML='<button class=close aria-label="Close" onclick="d.close()">×</button><h2>'+title+'</h2>'+content+'<div id=err role=alert></div>'
  if(s?.deadline&&(s.offer?.seats.includes(s.i)||(s.pending?.j??s.turn)===s.i)){
   d.querySelector('h2').insertAdjacentHTML('afterend','<div class=countdown></div>')
@@ -43,6 +44,7 @@ $('#rules').onclick=()=>popup('How to play',`
 <p><strong>Eight sets</strong> · Each suit splits into A, 2, 3, 4, 5, 6 and 8, 9, 10, J, Q, K.</p>
 <p><strong>Ask</strong> · Pick an opponent with cards and request a card you lack. You must hold another card in its set. Everyone sees the request. The game checks the selected player’s hand and waits for them to tap Confirm. A hit transfers the card and you ask again. On a miss, the opponent takes the turn.</p>
 <p><strong>Declare</strong> · Only on your turn, choose a set you hold a card from. If your team holds all six cards together, you score one point. Otherwise the other team scores. The set leaves play. If you’re right and still have cards, you play next. Otherwise the first player with cards on the scoring team to tap Take turn plays next. If that team is out of cards, the other team gets the offer. When a timer runs out, the game picks an eligible player at random.</p>
+<p><strong>Voice chat</strong> · Open Voice and join to talk to everyone in voice at this table. Use the mic button to mute. Leave voice to stop the microphone. Joining uses direct connections, which can expose your network address to other participants. Refreshing disconnects voice.</p>
 <p><strong>Turn timer</strong> · The host can set a time limit before each deal. Each human request and confirmation gets a fresh countdown. If you run out of time to ask, the next occupied seat plays. Unanswered requests resolve automatically. Bots have their own pace.</p>
 <p><strong>Bots</strong> · Bots use their own cards, public requests, replies and hand sizes. They may risk a declaration when play stalls.</p><p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
 $('#brand').title='Back to home'
@@ -53,7 +55,9 @@ function ace(sym){
 }
 const icon=path=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`
 const chat=setupTableChat({anchor:$('#brand'),sendMessage:text=>api('chat',{text})})
+const voice=setupVoice(gameRequest,()=>api('poll'))
 function home(){
+ voice.reset()
  chat.visible(false)
  main.innerHTML=`<section class=home><div class=fan aria-hidden=true>${ace('♥')+ace('♦')+ace('♠')}<span class=star style="left:-8px;top:25px">✦</span><span class=star style="right:22px;top:0;font-size:17px">✦</span><span class=star style="right:-18px;top:104px">✧</span></div>
  <h1>Napoleon</h1><div class=subtitle>6 players &nbsp;·&nbsp; 2 teams &nbsp;·&nbsp; 8 sets</div>
@@ -75,7 +79,7 @@ async function api(op,args={}){
  if(d.open&&['create','join'].includes(op))$('#err').textContent='Connecting…'
  try{
  const started=performance.now()
- const a=await gameRequest({op,code:s?.code,key:s?.key,after:chat.cursor,...args})
+ const a=await gameRequest({op,code:s?.code,key:s?.key,after:chat.cursor,mic:voice.presence(),...args})
  if(a.error){
  if(op==='take'){d.close();tell(a.error);return}
  if(op==='poll'){s=null;old='';d.close();home();entry('join',args.code||roomCode())}
@@ -85,6 +89,8 @@ async function api(op,args={}){
  chat.visible(!a.practice,a.practice)
  chat.receive(a.messages)
  delete a.messages
+ const voices=a.voices
+ delete a.voices
  const prev=s
  endsAt=a.deadline?performance.now()+a.deadline-a.hostTime-(performance.now()-started)/2:0
  delete a.hostTime
@@ -92,6 +98,7 @@ async function api(op,args={}){
  if(roomCode()!==s.code)history.replaceState(null,'','?room='+s.code+'#'+s.invite)
  const fresh=JSON.stringify(s)
  if(old!==fresh||offline){old=fresh;offline=false;render();showMove(prev);tick()}
+ voice.sync(s,voices)
  return true
  }catch(e){offline=true;tell(s?'Reconnecting to the host…':'Cannot connect. Check the room code, host tab and network.');if(s)$('#status')?.replaceChildren('Reconnecting…')}
  finally{busy=false}
@@ -99,6 +106,7 @@ async function api(op,args={}){
 const roomCode=()=>new URLSearchParams(location.search).get('room')?.toUpperCase()
 function leave(){
  if(s?.i===0&&s.ps.some((p,j)=>j&&!p.bot)&&!confirm('Leaving will disconnect everyone. End this room?'))return
+ voice.reset()
  if(s.i===0||s.phase!=='lobby'){location.assign(location.pathname);return}
  api('leave')
 }

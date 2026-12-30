@@ -206,11 +206,24 @@ function think(r){
  if(play?.g!=null)return claim(r,r.turn,play.g)
  if(play)ask(r,r.turn,play.j,play.c)
 }
-function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after}){
+// Voice membership lasts only while the player checks in. Never save it with the deal.
+const speakers=new WeakMap()
+function voiceRoster(r,player,origin,mic){
+ if(r.practice)return []
+ if(origin&&mic?.id&&typeof mic.id==='string'&&mic.id.length===36){
+  speakers.set(player,{id:mic.id,origin,muted:mic.muted===true,at:Date.now()})
+ }else if(speakers.get(player)?.origin===origin)speakers.delete(player)
+ return r.ps.map(p=>{
+  const v=speakers.get(p)
+  if(p.bot||!v||Date.now()-v.at>15000)return null
+  return {id:v.id,origin:v.origin,muted:v.muted}
+ })
+}
+function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic},origin){
  if(op==='create'){
  check(rooms.size<1500,'Table limit reached.')
  do{code=Array.from({length:6},()=>pick('ABCDEFGHJKLMNPQRSTUVWXYZ23456789')).join('')}while(rooms.has(code))
- const p=player(name),r={ps:[p],phase:'lobby',seen:Date.now(),code}
+ const p=player(name),r={ps:[p],phase:'lobby',seen:Date.now(),code,practice:!!practice}
  rooms.set(code,r)
  if(practice){fillBots(r.ps);deal(r)}
  key=p.key
@@ -275,7 +288,7 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after}){
  }
  const cursor=Math.max(ps[i].chatStart||0,Number.isSafeInteger(after)?after:0)
  const messages=(r.chat||[]).filter(m=>m.seq>cursor).map(({author,...message})=>({...message,mine:author===ps[i].chatId}))
- return {code,key,i,messages,practice:!!r.practice,lastSet:r.lastSet,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ return {code,key,i,voices:voiceRoster(r,ps[i],origin,mic),messages,practice:!!r.practice,lastSet:r.lastSet,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)
@@ -290,8 +303,8 @@ function save(){
  if(hostCode&&rooms.has(hostCode))sessionStorage.setItem('nap-host-'+hostCode,JSON.stringify(rooms.get(hostCode)))
 }
 addEventListener('pagehide',()=>{save();socket?.close()})
-function run(data){
- try{const reply=action(data);if(data.op!=='poll')save();return reply}
+function run(data,origin=publicId){
+ try{const reply=action(data,origin);if(data.op!=='poll')save();return reply}
  catch(e){return {error:e.message}}
 }
 function send(msg){socket.send(JSON.stringify(msg))}
@@ -309,15 +322,20 @@ function receive(event){
  if(!hostCode&&discovery&&m?.guest===publicId&&bytes(m.welcome).length===32)discovery(m.welcome)
  return
  }
- if(!hostCode&&m.from!==server)return
+ if(!hostCode&&m.from!==server&&!request.acceptVoice?.(m.from))return
  const plain=nacl.box.open(bytes(m.box),bytes(m.n),bytes(m.from),identity.secretKey)
  if(!plain)return
- const {id,data,result,at}=JSON.parse(new TextDecoder().decode(plain))
+ const {id,data,result,at,signal}=JSON.parse(new TextDecoder().decode(plain))
+ if(signal){
+  if(request.acceptVoice?.(m.from))request.onVoice?.(m.from,signal)
+  return
+ }
+ if(!hostCode&&m.from!==server)return
  if(hostCode){
  if(!Number.isFinite(at)||Math.abs(Date.now()-at)>300000||recent.has(id)||typeof id!=='string'||!['join','poll','ask','answer','claim','take','leave','chat'].includes(data?.op))return
  recent.add(id)
  if(recent.size>4096)recent.delete(recent.values().next().value)
- transmit(m.from,{id,result:run({...data,code:hostCode})})
+ transmit(m.from,{id,result:run({...data,code:hostCode},m.from)})
  }else if(waiting?.id===id)waiting.resolve(result)
  }catch{}
 }
@@ -368,12 +386,11 @@ async function remote(data){
  return result
  }finally{waiting=null}
 }
-return async data=>{
+const request=async data=>{
  if(data.op==='create'){
  const result=run(data)
  if(result.error)return result
  const room=rooms.get(result.code)
- room.practice=!!data.practice
  await host(result.code,room.practice)
  return {...result,invite:publicId}
  }
@@ -392,4 +409,8 @@ return async data=>{
  const reply=await remote(data)
  return {...reply,invite:server}
 }
+request.sendVoice=(to,signal)=>{
+ if(socket?.readyState===1&&to!==publicId)transmit(to,{signal})
+}
+return request
 })()
