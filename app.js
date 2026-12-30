@@ -43,10 +43,10 @@ $('#rules').onclick=()=>popup('How to play',`
 <p>The host can fill empty seats with bots before dealing. Remove a bot with × to make room for a friend.</p><p>Two teams of three sit in alternating seats. Each player gets eight cards. The four sevens sit out.</p>
 <p><strong>Eight sets</strong> · Each suit splits into A, 2, 3, 4, 5, 6 and 8, 9, 10, J, Q, K.</p>
 <p><strong>Ask</strong> · Pick an opponent with cards and request a card you lack. You must hold another card in its set. Everyone sees the request. The game checks the selected player’s hand and waits for them to tap Confirm. A hit transfers the card and you ask again. On a miss, the opponent takes the turn.</p>
-<p><strong>Declare</strong> · Only on your turn, choose a set you hold a card from. If your team holds all six cards together, you score one point. Otherwise the other team scores. The set leaves play. If you’re right and still have cards, you play next. Otherwise the first player with cards on the scoring team to tap Take turn plays next. If that team is out of cards, the other team gets the offer. When a timer runs out, the game picks an eligible player at random.</p>
+<p><strong>Declare</strong> · Only on your turn, choose a set you hold a card from. If your team holds all six cards together, you score one point. Otherwise the other team scores. The set leaves play. If you’re right and still have cards, you play next. Otherwise the first player with cards on the scoring team to tap Take turn plays next. When a timer runs out, the game picks an eligible player at random.</p>
 <p><strong>Voice chat</strong> · Open Voice and join to talk to everyone in voice at this table. Use the mic button to mute. Leave voice to stop the microphone. Joining uses direct connections, which can expose your network address to other participants. If a direct connection fails, the affected players automatically switch to encrypted relay audio. Refreshing disconnects voice.</p>
 <p><strong>Turn timer</strong> · The host can set a time limit before each deal. Each human request and confirmation gets a fresh countdown. If you run out of time to ask, the next occupied seat plays. Unanswered requests resolve automatically. Bots have their own pace.</p>
-<p><strong>Bots</strong> · Bots use their own cards, public requests, replies and hand sizes. They may risk a declaration when play stalls.</p><p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
+<p><strong>Bots</strong> · Bots use their own cards, public requests, replies and hand sizes. They may risk a declaration when play stalls.</p><p><strong>Automatic finish</strong> · If no remaining set is split between teams, the game declares each set for the team holding all six cards. Nobody needs to take the turn. Most sets wins. A 4–4 split is a draw.</p>`)
 $('#brand').title='Back to home'
 $('#brand').onclick=()=>s?leave():location.assign(location.pathname)
 function ace(sym){
@@ -117,7 +117,7 @@ async function invite(){
 }
 function nameOf(j){return esc(s.ps[j].name)+(j===s.i?' (you)':s.ps[j].bot?' · bot':s.ps[j].away?' · offline':'')}
 function canDeclare(){
- return s?.phase==='play'&&s.turn===s.i&&s.hand.length>0&&!s.pending&&!s.offer&&!s.collecting
+ return s?.phase==='play'&&!s.autoAt&&s.turn===s.i&&s.hand.length>0&&!s.pending&&!s.offer&&!s.collecting
 }
 function exchange({i,j,c,yes}){
  const ask=yes===undefined
@@ -141,7 +141,7 @@ function showExchange(reply){
  const status=$('#status')
  if(!status||!$('.arena')||s.collecting||s.offer||s.phase!=='play')return
  const original=status.innerHTML
- const turn=s.turn===s.i?'Your turn':esc(s.ps[s.turn].name)+'’s turn'
+ const turn=s.autoAt?'Auto-declaring sets':s.turn===s.i?'Your turn':esc(s.ps[s.turn].name)+'’s turn'
  status.innerHTML=exchange(reply)+`<div class="exchangeTurn"><strong>${reply.yes?'Yes':'No'}</strong> · ${turn}</div>`
  clearTimeout(exchangeTimer)
  exchangeTimer=setTimeout(()=>{if(status.isConnected)status.innerHTML=original},3200)
@@ -160,11 +160,12 @@ function render(){
  const available=ps.some((p,j)=>j%2!==i%2&&p.count)&&hand.some(x=>six(group(x)).some(c=>!hand.includes(c)))
  const q=s.pending,offer=s.offer,collecting=s.collecting
  const eligible=offer?.seats.includes(i)
- const canPick=mine&&available&&!done&&!q&&!collecting
+ const canPick=mine&&available&&!done&&!q&&!collecting&&!s.autoAt
  const who=j=>esc(ps[j].name)
  const heading=(h,p)=>`<div class="divider">${suit(0)}</div><h1 class="${h.length>16?'long':''}">${h}</h1>${p?`<p>${p}</p>`:''}`
  let status
- if(collecting)status=`<h1>${team(s.lastSet.winner)} scores!</h1><div class="collectionStage"></div>`
+ if(collecting)status=`<h1>${team(s.lastSet.winner)} scores!</h1>${s.lastSet.auto?`<small>Auto-declared · ${setName(s.lastSet.g)}</small>`:''}<div class="collectionStage"></div>`
+ else if(s.autoAt)status=heading('Auto-declaring','No sets are split between teams.')
  else if(done)status=heading(a===b?'Draw!':team(a>b?0:1)+' wins!',a+' – '+b)
  else if(offer)status=heading(team(offer.seats[0])+' to play',eligible?'':'First to claim plays next.')+(eligible?'<button class=primary onclick="offerPopup()">Take turn</button>':'')
  else if(q)status=exchange(q)

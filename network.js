@@ -13,8 +13,8 @@ function player(name,bot=false){
 }
 const BOT_PAUSE=4500, BOT_CONFIRM=4000
 function clock(r){
- if(r.collecting){
-  r.next=r.collecting
+ if(r.collecting||r.autoAt){
+  r.next=r.collecting||r.autoAt
   r.deadline=null
   return
  }
@@ -35,7 +35,29 @@ function takeTurn(r,i,id,timed=false){
  r.turn=i
  log(r,r.ps[i].name+(timed?' gets the turn after time ran out.':' took the turn.'))
 }
+// Only finish when no card can change teams. A single split set keeps play open.
+function scheduleEnd(r){
+ if(r.phase!=='play'||r.pending||r.autoAt)return false
+ const owners=Array(8).fill(null)
+ for(const [seat,p] of r.ps.entries())for(const c of p.hand){
+  const g=group(c)
+  if(owners[g]!==null&&owners[g]!==seat%2)return false
+  owners[g]=seat%2
+ }
+ r.turn=null
+ r.offer=null
+ // Let the last transfer or declaration finish its animation first.
+ r.autoAt=r.collecting||Date.now()+2700
+ clock(r)
+ return true
+}
 function expire(r){
+ if(r.autoAt){
+  if(Date.now()<r.autoAt)return false
+  r.autoAt=null
+  scoreSet(r,r.sets.indexOf(null),null)
+  return true
+ }
  if(r.collecting&&Date.now()>=r.collecting){
   r.collecting=null
   clock(r)
@@ -65,8 +87,9 @@ function fillBots(ps){
 function deal(r){
  const deck=Array.from({length:48},(_,i)=>i)
  for(const p of r.ps)p.hand=Array.from({length:8},()=>deck.splice(randomInt(deck.length),1)[0])
- Object.assign(r,{phase:'play',offer:null,lastSet:null,collecting:null,pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
+ Object.assign(r,{phase:'play',autoAt:null,offer:null,lastSet:null,collecting:null,pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
  log(r,r.ps[r.turn].name+' starts the round.')
+ scheduleEnd(r)
 }
 function ask(r,i,j,c){
  const a=r.ps[i],b=r.ps[j]
@@ -95,28 +118,38 @@ function answer(r,who,id,yes){
  if(k>=0){b.hand.splice(k,1);a.hand.push(c);r.known[c]=i}
  else{r.turn=j;r.miss[c+':'+j]=true}
  log(r,a.name+' asked '+b.name+' for '+card(c)+(k<0?' — no.':' — yes!'))
+ scheduleEnd(r)
 }
 function claim(r,i,g){
  check(i===r.turn,'You can only declare on your turn.')
  check(Number.isInteger(g)&&r.sets[g]===null&&r.ps[i].hand.some(c=>group(c)===g),'Declare a set you hold a card from.')
+ scoreSet(r,g,i)
+}
+function scoreSet(r,g,i){
+ const auto=i===null
  const sources=six(g).map(c=>r.ps.findIndex(p=>p.hand.includes(c)))
- const ok=sources.every(j=>j%2===i%2)
+ const side=auto?sources[0]%2:i%2
+ const ok=sources.every(j=>j>=0&&j%2===side)
+ check(!auto||ok,'This set is still split.')
  r.stale=r.steps=0
- const winner=r.sets[g]=ok?i%2:1-i%2
+ const winner=r.sets[g]=ok?side:1-side
  for(const p of r.ps)p.hand=p.hand.filter(x=>group(x)!==g)
  const id=crypto.randomUUID()
- r.lastSet={id,g,i,ok,winner,sources}
+ r.lastSet={id,g,i,ok,winner,sources,auto}
  r.offer=null
  r.turn=null
  r.collecting=Date.now()+2900
  if(r.sets.every(x=>x!==null))r.phase='done'
- else if(ok&&r.ps[i].hand.length)r.turn=i
- else{
-  const active=six(0).filter(j=>r.ps[j].hand.length)
-  const eligible=active.filter(j=>j%2===winner)
-  r.offer={id,seats:eligible.length?eligible:active}
+ else if(!scheduleEnd(r)){
+  if(ok&&r.ps[i].hand.length)r.turn=i
+  else{
+   const active=six(0).filter(j=>r.ps[j].hand.length)
+   const eligible=active.filter(j=>j%2===winner)
+   r.offer={id,seats:eligible.length?eligible:active}
+  }
  }
- log(r,r.ps[i].name+(ok?' claimed ':' misdeclared ')+setName(g)+' — '+teams[winner]+' scores.')
+ const action=auto?'Auto-declared ':r.ps[i].name+(ok?' claimed ':' misdeclared ')
+ log(r,action+setName(g)+' — '+teams[winner]+' scores.')
 }
 // Only the acting bot's own cards and observations visible at the table enter this function.
 function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps}){
@@ -187,7 +220,7 @@ function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps}){
  return best(moves.length?moves:fallback)
 }
 function think(r){
- if(r.collecting)return
+ if(r.collecting||r.autoAt)return
  if(r.offer){
   const bots=r.offer.seats.filter(j=>r.ps[j].bot)
   if(bots.length)takeTurn(r,pick(bots),r.offer.id)
@@ -288,6 +321,7 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic},or
  if(op==='replace'){check(r.phase!=='lobby'&&away(ps[j]));Object.assign(ps[j],{bot:true,key:null});if((r.pending?.j??r.turn)===j)clock(r)}
  else{check(r.phase==='lobby');if(op==='remove')ps.splice(j,1);else{check(j>1);[ps[j-1],ps[j]]=[ps[j],ps[j-1]]}}
  }
+ if(r.autoAt)check(!['start','ask','answer','claim','take'].includes(op),'The remaining sets are being scored.')
  if(['start','ask','claim'].includes(op))check(!r.collecting&&!r.offer,'Wait for the next turn.')
  if(op==='take')takeTurn(r,i,id)
  if(op==='start'){check(!i&&ps.length===6&&r.phase!=='play');deal(r)}
@@ -299,7 +333,7 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic},or
  }
  const cursor=Math.max(ps[i].chatStart||0,Number.isSafeInteger(after)?after:0)
  const messages=(r.chat||[]).filter(m=>m.seq>cursor).map(({author,...message})=>({...message,mine:author===ps[i].chatId}))
- return {code,key,i,...voiceRoster(r,ps[i],origin,mic),messages,practice:!!r.practice,lastSet:r.lastSet,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ return {code,key,i,...voiceRoster(r,ps[i],origin,mic),messages,practice:!!r.practice,lastSet:r.lastSet,autoAt:r.autoAt,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)
@@ -428,6 +462,7 @@ const request=async data=>{
  if(!hostCode&&data.op==='poll'){
  const r=JSON.parse(sessionStorage.getItem('nap-host-'+data.code)||'null')
  if(r&&r.ps[0].key===data.key){
+ scheduleEnd(r)
  rooms.set(r.code,r)
  await host(r.code,r.practice)
  // A guest may have an outstanding 8.5 s poll when the old socket closes.
