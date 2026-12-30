@@ -162,8 +162,19 @@ function flyCard(from,to,c){
 
 function replaceSeat(j){if(confirm('Permanently replace this offline player with a bot?'))api('replace',{j})}
 function requestCard(){
- popup('Ask for a card',`<label>Opponent<select id=target>${s.ps.map((p,j)=>j%2!==s.i%2&&p.count?`<option value=${j}>${esc(p.name)} · ${p.count} cards</option>`:'').join('')}</select></label>
+ const key='nap-opponents-'+s.code+'-'+s.i
+ const recent=(sessionStorage.getItem(key)||'').split('').map(Number)
+ const eligible=[...new Set([...recent,...six(0)])].filter(j=>j%2!==s.i%2&&s.ps[j]?.count)
+ const options=eligible.map(j=>`<option value=${j}>${esc(s.ps[j].name)} · ${s.ps[j].count} cards</option>`).join('')
+ popup('Ask for a card',`<label>Opponent<select id=target>${options}</select></label>
  <p>Tap a missing card to ask for it.</p>${s.sets.map((x,g)=>s.hand.some(c=>group(c)===g)?`<div class=hand>${six(g).filter(c=>!s.hand.includes(c)).map(c=>tile(c,`onclick="api('ask',{j:+$('#target').value,c:${c}})"`)).join('')}</div>`:'').join('')}`)
+ const target=$('#target')
+ target.onchange=()=>{
+  const chosen=target.value
+  target.prepend(target.selectedOptions[0])
+  target.value=chosen
+  sessionStorage.setItem(key,Array.from(target.options,o=>o.value).join(''))
+ }
 }
 function declareSet(){
  const held=[...new Set(s.hand.map(group))].sort((a,b)=>a-b)
