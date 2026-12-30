@@ -89,8 +89,9 @@ async function api(op,args={}){
  chat.visible(!a.practice,a.practice)
  chat.receive(a.messages)
  delete a.messages
- const voices=a.voices
+ const {voices,checking}=a
  delete a.voices
+ delete a.checking
  const prev=s
  endsAt=a.deadline?performance.now()+a.deadline-a.hostTime-(performance.now()-started)/2:0
  delete a.hostTime
@@ -98,7 +99,7 @@ async function api(op,args={}){
  if(roomCode()!==s.code)history.replaceState(null,'','?room='+s.code+'#'+s.invite)
  const fresh=JSON.stringify(s)
  if(old!==fresh||offline){old=fresh;offline=false;render();showMove(prev);tick()}
- voice.sync(s,voices)
+ voice.sync(s,voices,checking)
  return true
  }catch(e){offline=true;tell(s?'Reconnecting to the host…':'Cannot connect. Check the room code, host tab and network.');if(s)$('#status')?.replaceChildren('Reconnecting…')}
  finally{busy=false}

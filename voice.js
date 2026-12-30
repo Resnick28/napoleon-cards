@@ -59,8 +59,11 @@ function setupVoice(request,poll){
   }
   q('Play').hidden=![...peers.values()].some(p=>p.blocked)&&!(relays.size&&context?.state==='suspended')
   const unavailable=link=>link&&(link.failed||(!link.ready&&Date.now()-link.started>7000))
+  const pending=people.filter(m=>!m.local&&waiting.has(m.id)&&!relays.has(m.id))
+  const seconds=Math.max(0,Math.ceil((Math.min(...pending.map(m=>waiting.get(m.id)))-Date.now())/1000))
   if(stream)note.textContent=[...relays.values()].some(unavailable)
    ?'Voice unavailable for some players. Both players should refresh the game and join voice again.'
+   :pending.length&&seconds>0?`Connecting to ${pending.length===1?pending[0].name:pending.length+' players'}. If needed, relay starts in about ${seconds}s.`
    :[...relays.values()].some(link=>link.ready)?'Relay uses encrypted audio with a slight delay.':''
   list.replaceChildren()
   for(const m of people){
@@ -335,14 +338,18 @@ function setupVoice(request,poll){
    }
   }catch{if(peers.get(src)===p&&stream)useRelay(m)}
  }
- function sync(state,voices){
+ function sync(state,voices,checking=[]){
   if(state.practice||!Array.isArray(voices)){
    if(!tools.hidden)reset()
    return
   }
   tools.hidden=false
   self={seat:state.i,name:state.ps[state.i].name}
-  members=voices.map((v,seat)=>v&&({...v,seat,name:state.ps[seat].name}))
+  members=voices.map((v,seat)=>{
+   const name=state.ps[seat].name
+   if(stream&&!v&&seat!==self.seat&&checking.includes(seat)&&members[seat]?.name===name)return members[seat]
+   return v&&{...v,seat,name}
+  })
   if(stream||joining)watch()
   if(stream){
    const remote=members.filter(m=>m&&m.seat!==self.seat)

@@ -208,16 +208,27 @@ function think(r){
 }
 // Voice membership lasts only while the player checks in. Never save it with the deal.
 const speakers=new WeakMap()
+const restoringVoice=new WeakMap()
 function voiceRoster(r,player,origin,mic){
- if(r.practice)return []
+ if(r.practice)return {voices:[]}
+ // After a host reload an unchecked seat is unknown, not a voice departure.
+ const recovery=restoringVoice.get(r)
+ recovery?.waiting.delete(player)
+ const checking=[]
  if(origin&&mic?.id&&typeof mic.id==='string'&&mic.id.length===36){
   speakers.set(player,{id:mic.id,origin,muted:mic.muted===true,at:Date.now()})
- }else if(speakers.get(player)?.origin===origin)speakers.delete(player)
- return r.ps.map(p=>{
+ }else{
+  const previous=speakers.get(player)
+  if(previous&&(previous.origin===origin||previous.id===mic?.retire))speakers.delete(player)
+ }
+ const voices=r.ps.map((p,seat)=>{
+  if(!p.bot&&recovery?.until>Date.now()&&recovery.waiting.has(p))checking.push(seat)
   const v=speakers.get(p)
   if(p.bot||!v||Date.now()-v.at>15000)return null
   return {id:v.id,origin:v.origin,muted:v.muted}
  })
+ if(!checking.length)restoringVoice.delete(r)
+ return {voices,checking}
 }
 function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic},origin){
  if(op==='create'){
@@ -288,7 +299,7 @@ function action({op,code,key,name,j,c,g,practice,id,yes,limit,text,after,mic},or
  }
  const cursor=Math.max(ps[i].chatStart||0,Number.isSafeInteger(after)?after:0)
  const messages=(r.chat||[]).filter(m=>m.seq>cursor).map(({author,...message})=>({...message,mine:author===ps[i].chatId}))
- return {code,key,i,voices:voiceRoster(r,ps[i],origin,mic),messages,practice:!!r.practice,lastSet:r.lastSet,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ return {code,key,i,...voiceRoster(r,ps[i],origin,mic),messages,practice:!!r.practice,lastSet:r.lastSet,collecting:r.collecting,offer:r.offer,limit:r.limit||0,deadline:r.deadline,hostTime:Date.now(),phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)
@@ -302,7 +313,15 @@ const pin=code=>'nap-pin-'+code
 function save(){
  if(hostCode&&rooms.has(hostCode))sessionStorage.setItem('nap-host-'+hostCode,JSON.stringify(rooms.get(hostCode)))
 }
-addEventListener('pagehide',()=>{save();socket?.close()})
+// Retire just the departing mic, even when a new tab has taken the same seat.
+let activeMic
+addEventListener('pagehide',()=>{
+ save()
+ if(!hostCode&&activeMic&&server&&socket?.readyState===1){
+  try{transmit(server,{endVoice:activeMic})}catch{}
+ }
+ socket?.close()
+})
 function run(data,origin=publicId){
  try{const reply=action(data,origin);if(data.op!=='poll')save();return reply}
  catch(e){return {error:e.message}}
@@ -329,7 +348,14 @@ function receive(event){
  if(!hostCode&&m.from!==server&&!request.acceptVoice?.(m.from))return
  const plain=nacl.box.open(bytes(m.box),bytes(m.n),bytes(m.from),identity.secretKey)
  if(!plain)return
- const {id,data,result,at,signal}=JSON.parse(new TextDecoder().decode(plain))
+ const {id,data,result,at,signal,endVoice}=JSON.parse(new TextDecoder().decode(plain))
+ if(hostCode&&typeof endVoice==='string'){
+  for(const player of rooms.get(hostCode)?.ps||[]){
+   const mic=speakers.get(player)
+   if(mic?.origin===m.from&&mic.id===endVoice)speakers.delete(player)
+  }
+  return
+ }
  if(signal){
   if(request.acceptVoice?.(m.from))request.onVoice?.(m.from,signal)
   return
@@ -404,13 +430,22 @@ const request=async data=>{
  if(r&&r.ps[0].key===data.key){
  rooms.set(r.code,r)
  await host(r.code,r.practice)
+ // A guest may have an outstanding 8.5 s poll when the old socket closes.
+ if(!r.practice)restoringVoice.set(r,{waiting:new Set(r.ps.slice(1).filter(p=>!p.bot)),until:Date.now()+11000})
  }
  }
  if(hostCode===data.code){
  if(!rooms.get(hostCode).practice)await openSocket(hostCode)
  return {...run(data),invite:publicId}
  }
- const reply=await remote(data)
+ // A reload creates a new sender identity. If the closing message was lost,
+ // remove the previous mic by session ID on the first authenticated check-in.
+ const slot='nap-last-mic-'+data.code
+ const previous=sessionStorage.getItem(slot)
+ activeMic=data.mic?.id
+ if(activeMic&&activeMic!==previous)sessionStorage.setItem(slot,activeMic)
+ const reply=await remote(previous&&!activeMic?{...data,mic:{retire:previous}}:data)
+ if(!reply.error&&previous&&!activeMic)sessionStorage.removeItem(slot)
  return {...reply,invite:server}
 }
 request.sendVoice=(to,signal)=>{
