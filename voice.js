@@ -170,7 +170,8 @@ function setupVoice(request,poll){
  mic.onclick=mute.onclick=()=>{
   if(!stream)return
   track().enabled=!track().enabled
-  if(track().enabled&&context)for(const link of relays.values())link.sendAfter=context.currentTime+.12
+  capture?.codec.reset()
+  if(track().enabled&&context)for(const link of relays.values())link.sendAfter=context.currentTime+.04
   paint()
   poll()
  }
@@ -194,9 +195,11 @@ function setupVoice(request,poll){
  function removeRelay(id){
   const link=relays.get(id)
   if(!link)return
+  if(link.decoder?.state==='configured')link.decoder.close()
   link.output?.disconnect()
   relays.delete(id)
   if(!relays.size&&capture){
+   capture.codec.reset()
    capture.source.disconnect()
    capture.node.port.close()
    capture.node.disconnect()
@@ -207,32 +210,37 @@ function setupVoice(request,poll){
   if(capture)return
   if(!context?.audioWorklet)throw Error('Audio worklets unavailable')
   const ctx=context
-  loading??=ctx.audioWorklet.addModule('voice-capture.js?v=12')
-  await loading
+  loading??=Promise.all([ctx.audioWorklet.addModule('voice-capture.js?v=13'),relayFormat(ctx.sampleRate)])
+  const [,config]=await loading
   if(context!==ctx||capture||!relays.size)return
   const node=new AudioWorkletNode(ctx,'voice-capture',{numberOfOutputs:0,channelCount:1})
   const source=ctx.createMediaStreamSource(stream)
-  capture={source,node}
-  let last=-Infinity
-  node.port.onmessage=({data:{samples,time}})=>{
-   const now=performance.now()
-   if(capture?.node!==node||!track()?.enabled||ctx.currentTime-time>.25||now-last<80)return
-   last=now
-   const audio=btoa(String.fromCharCode(...samples)),seq=++sequence
-   const frames=[]
-   for(const [dst,link] of relays){
-    if(!link.ready||time<link.sendAfter)continue
-    frames.push({to:link.origin,signal:{src:session,dst,relay:'audio',audio,seq}})
+  const codec=relayEncoder(ctx,config,packets=>{
+   if(capture?.node!==node||!track()?.enabled)return
+   const seq=++sequence,frames=[]
+   for(const {dst,link,format,audio} of packets){
+    if(relays.get(dst)!==link)continue
+    frames.push({to:link.origin,signal:{src:session,dst,relay:'audio',format,audio,seq}})
    }
    request.sendAudio(frames)
+  })
+  capture={source,node,codec,format:config?'opus':'wide'}
+  node.port.onmessage=({data:{samples,time}})=>{
+   if(capture?.node!==node||!track()?.enabled)return
+   const recipients=[]
+   for(const [dst,link] of relays){
+    if(!link.ready||time<link.sendAfter)continue
+    recipients.push({dst,link,format:link.format})
+   }
+   if(recipients.length)codec.push(samples,time,recipients)
   }
   source.connect(node)
  }
  function hello(id,link,kind){
   link.lastHello=Date.now()
-  request.sendVoice(link.origin,{src:session,dst:id,relay:kind})
+  request.sendVoice(link.origin,{src:session,dst:id,relay:kind,format:link.wideOnly?'wide':capture.format})
  }
- async function useRelay(m,kind){
+ async function useRelay(m,kind,format){
   let link=relays.get(m.id)
   if(!link){
    drop(m.id)
@@ -248,38 +256,33 @@ function setupVoice(request,poll){
     link.output=context.createGain()
     link.output.connect(context.destination)
    }
+   if(kind)link.format=format==='opus'||format==='wide'?format:'legacy'
    if(kind&&!link.ready){
     link.ready=true
-    link.sendAfter=context.currentTime+.12
+    link.sendAfter=context.currentTime+(link.format==='legacy'?.12:.04)
    }
    if(kind==='hello')hello(m.id,link,'ack')
    else if(!link.ready&&(!link.lastHello||Date.now()-link.lastHello>2500))hello(m.id,link,'hello')
   }catch{link.failed=true}
   paint()
  }
- function receiveAudio(id,audio,seq){
+ function receiveAudio(id,audio,seq,format='legacy'){
   const link=relays.get(id)
-  if(!link?.ready||typeof audio!=='string'||audio.length!==1280||!Number.isSafeInteger(seq)||seq<=link.lastSeq)return
-  const now=context.currentTime
-  if(context.state!=='running'||link.next>now+.4)return
+  if(!link?.ready||typeof audio!=='string'||audio.length>2048||!Number.isSafeInteger(seq)||seq<=link.lastSeq)return
+  if(context.state!=='running')return
   let bytes
-  try{bytes=atob(audio)}catch{return}
-  if(bytes.length!==960)return
+  try{bytes=Uint8Array.from(atob(audio),c=>c.charCodeAt(0))}catch{return}
+  if(format==='opus'){
+   if(!bytes.length||bytes.length>1275||link.wideOnly)return
+  }else if(bytes.length!==(format==='wide'?640:format==='legacy'?960:0)||!bytes.length)return
   link.lastSeq=seq
-  const buffer=context.createBuffer(1,960,8000),data=buffer.getChannelData(0)
-  for(let i=0;i<960;i++){
-   const code=~bytes.charCodeAt(i)
-   const magnitude=(((code&15)*8+132)<<((code>>4)&7))-132
-   data[i]=(code&128?-magnitude:magnitude)/32768
-  }
-  const player=context.createBufferSource()
-  player.buffer=buffer
-  player.connect(link.output)
-  // Leave a little room for jitter and cap the queue to avoid stale speech.
-  const start=link.next>now?link.next:now+.09
-  player.start(start)
-  link.next=start+buffer.duration
-  if(data.some(v=>Math.abs(v)>.02))link.until=Date.now()+1000*(link.next-now)+200
+  decodeVoice(context,link,format,bytes,buffer=>{
+   if(relays.get(id)===link)playVoice(context,link,buffer)
+  },()=>{
+   if(relays.get(id)!==link||link.wideOnly)return
+   link.wideOnly=true
+   hello(id,link,'ack')
+  })
  }
  function connect(m,token){
   drop(m.id)
@@ -313,11 +316,11 @@ function setupVoice(request,poll){
   if(peers.get(m.id)===p)request.sendVoice(m.origin,{src:session,dst:m.id,token,description:pc.localDescription.toJSON()})
  }
  request.acceptVoice=from=>!!stream&&members.some(m=>m?.origin===from&&m.seat!==self.seat)
- request.onVoice=async(from,{src,dst,token,description,relay,audio,seq})=>{
+ request.onVoice=async(from,{src,dst,token,description,relay,audio,seq,format})=>{
   const m=members.find(m=>m?.origin===from&&m.id===src)
   if(!stream||dst!==session||!m||m.seat===self.seat)return
-  if(relay==='hello'||relay==='ack')return useRelay(m,relay)
-  if(relay==='audio')return receiveAudio(src,audio,seq)
+  if(relay==='hello'||relay==='ack')return useRelay(m,relay,format)
+  if(relay==='audio')return receiveAudio(src,audio,seq,format)
   if(relays.has(src)||typeof token!=='string'||token.length!==36)return
   const sdp=description?.sdp
   if(typeof sdp!=='string'||sdp.length>32000||sdp.match(/^m=\w+/gm)?.join()!=='m=audio')return

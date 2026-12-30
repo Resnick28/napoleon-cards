@@ -227,7 +227,6 @@ input,select,option{background:#052d24;width:100%}
 .question{text-align:center;overflow-wrap:anywhere}
 .question button{width:100%;font-size:19px}
 .flight{position:fixed;pointer-events:none;z-index:20;filter:drop-shadow(0 10px 12px #00180e99)}
-#notice{position:fixed;z-index:21;pointer-events:none;top:12px;left:50%;transform:translateX(-50%);text-align:center;background:#ffe2a0;color:#093729;box-shadow:0 6px 22px #001b18aa;padding:14px 22px;border-radius:14px;font-weight:bold;width:max-content;max-width:95%;overflow-wrap:anywhere}
 .received{outline:3px solid var(--gold)}
 @keyframes glow{50%{box-shadow:0 0 26px #ffe095;background-color:#836c21}}
 @media(prefers-reduced-motion:no-preference){.landed,.received{animation:glow 1s ease-out}.received{animation-delay:1s}}
@@ -307,10 +306,6 @@ dialog .row select{width:auto;max-width:100%}
 #prompt:has(.countdown:not([hidden])) .divider{display:none}
 #prompt p{line-height:1.15}
 #prompt .hint{line-height:1.2;max-width:100%;margin-top:9px}
-#prompt .waiting{display:flex;align-items:center;justify-content:center;gap:16px}
-#prompt .waiting .face{--card:61px}
-#prompt .waiting p{max-width:60%}
-#prompt .waiting b{color:inherit}
 #prompt .primary{padding:6px 16px}
 .label .name{max-width:106px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .seat.away .avatar{filter:grayscale(1)}
@@ -328,7 +323,6 @@ label small{line-height:1.4}
 .setFlight{--card:clamp(40px,14vw,64px)}
 .received{border-radius:7%}
 .after{margin:18px auto}
-#notice{font-size:15px}
 #toast:not(:empty){z-index:50}
 @media(max-width:1000px){main{padding-inline:2vw}}
 @media(max-width:700px){
@@ -347,9 +341,6 @@ label small{line-height:1.4}
  .lobby .panel{padding:8px 10px}
  #prompt h1{font-size:clamp(23px,6.6vw,36px)}
  #prompt h1.long{font-size:clamp(19px,5.2vw,28px)}
- #prompt .waiting{flex-direction:column;gap:0}
- #prompt .waiting p{max-width:100%;margin:4px 0}
- #prompt .waiting .face{--card:44px}
  .countdown:not([hidden]){font-size:13px;padding:4px 10px}
  .flight{--card:52px}
  .setFlight{--card:min(14vw,60px)}
@@ -359,7 +350,6 @@ label small{line-height:1.4}
 }
 @media(max-width:360px){.label .name{max-width:42px}.lobby .row{gap:4px}.lobby .portrait{display:none}}
 @media(max-height:690px) and (min-width:701px){
- #prompt .waiting .face{--card:48px}
  #prompt .hint{margin-top:4px;font-size:12px;padding-block:4px}
  #prompt .countdown{font-size:12px}
  .collectionStage{height:68px}.home .fan{zoom:.65}
@@ -422,4 +412,41 @@ html{background:var(--bg,#071d18)}
 }
 @media(max-width:350px){
  #voiceToggle,#chatToggle{padding-inline:7px}
+}
+
+/* Keep each player on the same side from request through reply. */
+.exchange{--card:clamp(54px,8.5vh,72px);display:grid;grid-template-columns:minmax(0,1fr) .32fr auto .32fr minmax(0,1fr);align-items:center;max-width:390px;margin:auto;gap:6px;text-align:center}
+.party{min-width:0;display:flex;align-items:center;flex-direction:column;gap:3px}
+.party .portrait{width:calc(.8 * var(--card));height:auto;aspect-ratio:1;border:2px solid currentColor;border-radius:50%;box-shadow:0 2px 6px #0005}
+.party b,.exchangeTurn{display:block;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:17px;color:inherit}
+.party small{color:#fff9e6;font-size:13px;line-height:1.2}
+.direction{display:flex;justify-content:center;color:var(--shine);min-width:0}
+.direction svg{width:100%;max-width:28px;height:auto}
+.given .direction{transform:rotate(180deg)}
+.missed .direction{font-size:25px}
+.missed .face{opacity:.78}
+.exchangeTurn{width:fit-content;margin:10px auto 0;background:#082b23aa;color:var(--text);padding:4px 13px;border-radius:22px;font-size:15px;font-weight:bold}
+.exchangeTurn strong{color:var(--shine)}
+dialog .question .exchange{--card:clamp(56px,16vw,81px);margin:18px auto}
+dialog .question .exchange .face{--card:inherit}
+@media(max-width:700px){
+ #prompt:has(.exchange){width:54%}
+ #prompt .direction svg{min-width:15px}
+}
+@media(max-width:700px),(max-height:690px){
+ #prompt .exchange{--card:clamp(36px,10.8vw,48px);gap:2px;grid-template-columns:minmax(0,1fr) 13px auto 13px minmax(0,1fr)}
+ #prompt .party{gap:2px}
+ #prompt .party b{font-size:13px}
+ #prompt .party small{font-size:11px}
+ .exchangeTurn{margin-top:5px;font-size:13px;padding:3px 9px}
+}
+@media(max-width:360px){
+ #prompt .exchange{gap:1px;grid-template-columns:minmax(0,1fr) 10px auto 10px minmax(0,1fr)}
+ #prompt .party b{font-size:11px}
+ #prompt .party small{font-size:10px;white-space:nowrap}
+}
+@media(max-width:400px){
+ dialog .party b{font-size:14px}
+ dialog .party small{font-size:11px}
+ dialog .exchange{gap:3px}
 }

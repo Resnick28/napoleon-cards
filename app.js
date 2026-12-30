@@ -118,6 +118,33 @@ function nameOf(j){return esc(s.ps[j].name)+(j===s.i?' (you)':s.ps[j].bot?' · b
 function canDeclare(){
  return s?.phase==='play'&&s.turn===s.i&&s.hand.length>0&&!s.pending&&!s.offer&&!s.collecting
 }
+function exchange({i,j,c,yes}){
+ const ask=yes===undefined
+ const name=n=>n===s.i?'You':esc(s.ps[n].name)
+ const person=(n,role)=>`<div class="party ${color(n)}" data-player="${n}">${portrait(n)}
+  <b title="${esc(s.ps[n].name)}">${name(n)}</b><small>${role}</small></div>`
+ const arrow=ask||yes?glyph('next'):'<span>·</span>'
+ const message=ask?`${name(i)} ${i===s.i?'ask':'asks'} ${name(j)} for ${card(c)}`
+  :yes?`${name(j)} ${j===s.i?'give':'gives'} ${card(c)} to ${name(i)}`
+  :`${name(i)} asked for ${card(c)}. ${name(j)} ${j===s.i?'don’t':'doesn’t'} have ${card(c)}`
+ return `<div class="exchange ${ask?'waiting':yes?'given':'missed'}" role="img" aria-label="${message}">
+  ${person(i,ask?'Asking':yes?'Received':'Asked')}
+  <span class="direction">${arrow}</span>
+  ${tile(c)}
+  <span class="direction">${arrow}</span>
+  ${person(j,ask?'Answering':yes?'Gave card':'No card')}
+ </div>`
+}
+let exchangeTimer
+function showExchange(reply){
+ const status=$('#status')
+ if(!status||!$('.arena')||s.collecting||s.offer||s.phase!=='play')return
+ const original=status.innerHTML
+ const turn=s.turn===s.i?'Your turn':esc(s.ps[s.turn].name)+'’s turn'
+ status.innerHTML=exchange(reply)+`<div class="exchangeTurn"><strong>${reply.yes?'Yes':'No'}</strong> · ${turn}</div>`
+ clearTimeout(exchangeTimer)
+ exchangeTimer=setTimeout(()=>{if(status.isConnected)status.innerHTML=original},3200)
+}
 function render(){
  const {code,ps,i,phase,turn,sets,hand,log}=s,host=i===0
  if(phase==='lobby'){
@@ -139,7 +166,7 @@ function render(){
  if(collecting)status=`<h1>${team(s.lastSet.winner)} scores!</h1><div class="collectionStage"></div>`
  else if(done)status=heading(a===b?'Draw!':team(a>b?0:1)+' wins!',a+' – '+b)
  else if(offer)status=heading(team(offer.seats[0])+' to play',eligible?'':'First to claim plays next.')+(eligible?'<button class=primary onclick="offerPopup()">Take turn</button>':'')
- else if(q)status=`<div class=waiting>${tile(q.c)}<p>${q.i===i?'You ask':who(q.i)+' asks'} ${q.j===i?'you':who(q.j)} for <b>${card(q.c)}</b></p></div>`
+ else if(q)status=exchange(q)
  else status=heading(mine?(available?'Your turn':'Declare a set'):who(turn)+'’s turn',mine&&available?'Pick a '+team(1-i%2).toLowerCase()+' opponent.':'')+`<div class="hint">${esc(log[0])}</div>`
  const groups=[...new Set(hand.map(group))].sort((x,y)=>x-y)
  const seats=ps.map((p,j)=>{
@@ -207,7 +234,6 @@ function showMove(prev){
  if(prev?.offer&&!s.offer)d.close()
  if(s.lastSet&&s.lastSet.id!==prev?.lastSet?.id&&(prev?.phase==='play'||s.collecting)){
   d.close()
-  $('#notice')?.remove()
   if(s.collecting)collectCards(s.lastSet)
  }
  if(!s.collecting&&s.offer?.seats.includes(s.i)&&(prev?.collecting||prev?.offer?.id!==s.offer.id))offerPopup()
@@ -217,21 +243,17 @@ function showMove(prev){
    const held=s.hand.includes(q.c)
    popup('Card request',`<div class=question>
     <p><strong>${esc(s.ps[q.i].name)}</strong> asks you for the ${card(q.c)}.</p>
-    ${tile(q.c)}
+    ${exchange(q)}
     <p>${held?'You have this card. Confirm to give it to '+esc(s.ps[q.i].name)+'.':'You don’t have this card. Confirm to take your turn.'}</p>
     <button class=primary onclick="confirmRequest(this)">Confirm</button></div>`)
    d.querySelector('.close').remove()
    d.querySelector('button:enabled').focus()
   }
-  if(q.id!==prev?.pending?.id&&q.j!==s.i){
-   announce(`${s.ps[q.i].name} asks ${s.ps[q.j].name} for ${card(q.c)}`,true)
-  }
  }else{
-  if(prev?.pending){d.close();$('#notice')?.remove()}
+  if(prev?.pending)d.close()
   if(prev?.phase==='play'&&reply&&prev.lastReply?.id!==reply.id){
    const {i,j,c,yes}=reply
-   const from=s.ps[j].name,to=s.ps[i].name
-   announce(yes?`Yes!  ${from} gives ${card(c)} to ${to}`:`No · ${from} doesn’t have ${card(c)}. ${from} plays next.`)
+   showExchange(reply)
    if(yes)flyCard(j,i,c)
   }
  }
@@ -243,15 +265,6 @@ async function confirmRequest(button){
  button.disabled=true
  try{await api('answer',{id:q.id,yes:s.hand.includes(q.c)})}
  finally{button.disabled=false}
-}
-function announce(text,waiting=false){
- $('#notice')?.remove()
- const el=document.createElement('div')
- el.id='notice'
- el.setAttribute('role','status')
- el.textContent=text
- document.body.append(el)
- setTimeout(()=>el.remove(),waiting?2300:2600)
 }
 function offerPopup(){
  const {offer,lastSet}=s
@@ -360,7 +373,11 @@ function flyCard(from,to,c){
  document.body.append(el)
  flipCard(el)
  const key=(u,v,z,angle)=>({transform:`translate(-50%,-50%) translate(${u}px,${v}px) rotate(${angle}deg) scale(${z})`})
- const motion=el.animate([key(0,0,.65,-9),key(0,0,1,0),key(dx*.5,dy*.5-52,1.23,8),key(dx,dy,1,0),key(dx,dy,.45,0)],{duration:1450,easing:'ease-in-out'})
+ const center=$('#status .given .face')
+ const rect=center?.getBoundingClientRect()
+ const mid=rect?key(rect.left+rect.width/2-x,rect.top+rect.height/2-y,rect.width/el.offsetWidth,0):key(dx*.5,dy*.5,1,0)
+ if(center)center.animate([{opacity:0},{opacity:0,offset:.52},{opacity:1}],{duration:1150})
+ const motion=el.animate([key(0,0,.65,-9),{...mid,offset:.38},{...mid,offset:.62},key(dx,dy,.45,0)],{duration:1450,easing:'ease-in-out'})
  motion.onfinish=()=>{el.remove();end.classList.add('landed')}
  motion.oncancel=()=>el.remove()
 }
