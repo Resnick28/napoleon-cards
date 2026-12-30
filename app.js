@@ -17,7 +17,7 @@ function tell(msg){
 $('#rules').onclick=()=>popup('How to play',`
 <p>The host can fill empty seats with bots before dealing. Remove a bot with × to make room for a friend.</p><p>Two teams of three sit in alternating seats. Each player gets eight cards. The four sevens sit out.</p>
 <p><strong>Eight sets</strong> · Each suit splits into A, 2, 3, 4, 5, 6 and 8, 9, 10, J, Q, K.</p>
-<p><strong>Ask</strong> · Pick an opponent with cards and request a card you lack. You must hold another card in its set. Everyone sees the request. The selected player must tap Yes or No to confirm what’s in their hand. A hit transfers the card and you ask again. On a miss, the opponent takes the turn.</p>
+<p><strong>Ask</strong> · Pick an opponent with cards and request a card you lack. You must hold another card in its set. Everyone sees the request. The game checks the selected player’s hand and waits for them to tap Confirm. A hit transfers the card and you ask again. On a miss, the opponent takes the turn.</p>
 <p><strong>Declare</strong> · Between requests, choose a set you hold a card from. If your team holds all six cards together, you score one point. Otherwise the other team scores. The set leaves play.</p>
 <p><strong>Bots</strong> · Bots use their own cards, public requests, replies and hand sizes. They may risk a declaration when play stalls.</p><p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
 $('#brand').onclick=()=>s?leave():location.assign(location.pathname)
@@ -104,12 +104,11 @@ function showMove(prev){
   if(q.id!==prev?.pending?.id)d.close()
   if(q.j===s.i&&!d.open){
    const held=s.hand.includes(q.c)
-   popup('Your answer',`<div class=question>
+   popup('Card request',`<div class=question>
     <p><strong>${esc(s.ps[q.i].name)}</strong> asks you for the ${card(q.c)}.</p>
     ${tile(q.c)}
-    <p>${held?'You have this card. Give it to '+esc(s.ps[q.i].name)+'.':'You don’t have this card. Your turn is next.'}</p>
-    <div class=choices><button class=primary ${held?'':'disabled'} onclick="respond(true)">Yes</button>
-    <button class=primary ${held?'disabled':''} onclick="respond(false)">No</button></div></div>`)
+    <p>${held?'You have this card. Confirm to give it to '+esc(s.ps[q.i].name)+'.':'You don’t have this card. Confirm to take your turn.'}</p>
+    <button class=primary onclick="confirmRequest(this)">Confirm</button></div>`)
    d.querySelector('.close').remove()
    d.querySelector('button:enabled').focus()
   }
@@ -127,9 +126,12 @@ function showMove(prev){
  }
 }
 d.addEventListener('cancel',e=>{if(s?.pending?.j===s?.i&&s?.pending)e.preventDefault()})
-function respond(yes){
- const id=s.pending?.id
- if(id)api('answer',{id,yes})
+async function confirmRequest(button){
+ const q=s.pending
+ if(!q||q.j!==s.i||button.disabled)return
+ button.disabled=true
+ try{await api('answer',{id:q.id,yes:s.hand.includes(q.c)})}
+ finally{button.disabled=false}
 }
 function announce(text,waiting=false){
  $('#notice')?.remove()

@@ -69,9 +69,8 @@ form .row .card{flex:none;width:42px;font-size:16px}
 form:has(.row){gap:9px}
 .question{text-align:center;overflow-wrap:anywhere}
 .question .card{margin:auto;width:110px;font-size:40px}
-.choices,.waiting{display:flex;justify-content:center;gap:16px;align-items:center}
-.choices button{flex:1;font-size:19px}
-.choices button:disabled{background:transparent;color:#fff;border-color:#fff6;box-shadow:none}
+.waiting{display:flex;justify-content:center;gap:16px;align-items:center}
+.question button{width:100%;font-size:19px}
 .waiting{text-align:left;overflow-wrap:anywhere}
 .waiting .card{flex:none}
 .flight{position:fixed;pointer-events:none;z-index:20;filter:drop-shadow(0 10px 12px #00180e99)}
