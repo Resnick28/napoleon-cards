@@ -449,7 +449,9 @@ function seal(to,body){
 }
 function transmit(to,body){send(seal(to,body))}
 const recent=new Set()
+let heard=0
 function receive(event){
+ heard=Date.now()
  try{
  const message=JSON.parse(event.data).message
  const batch=Array.isArray(message?.audio)
@@ -484,8 +486,14 @@ function receive(event){
  }else if(waiting?.id===id)waiting.resolve(result)
  }catch{}
 }
+// A socket can die without closing when a phone changes network. Guests check in
+// every second, so 8 s without any message means it is time for a new one.
+function silent(){
+ const guests=rooms.get(hostCode)?.ps.slice(1).some(p=>!p.bot&&Date.now()-p.seen<60000)
+ return Date.now()-heard>8000&&(!hostCode||guests)
+}
 function openSocket(code){
- if(socket?.readyState===1&&socket.room===code)return Promise.resolve()
+ if(socket?.readyState===1&&socket.room===code&&!silent())return Promise.resolve()
  if(opening)return opening
  socket?.close()
  const ws=socket=new WebSocket('wss://itty.ws/c/napoleon-resnick28-v1-'+code)
@@ -493,7 +501,7 @@ function openSocket(code){
  ws.onmessage=receive
  opening=new Promise((resolve,reject)=>{
  const t=setTimeout(()=>{ws.close();reject(Error('Offline'))},10000)
- ws.onopen=()=>{clearTimeout(t);resolve()}
+ ws.onopen=()=>{heard=Date.now();clearTimeout(t);resolve()}
  ws.onclose=()=>{clearTimeout(t);reject(Error('Offline'))}
  }).finally(()=>opening=null)
  return opening
@@ -510,12 +518,15 @@ async function host(code,practice){
  sessionStorage.setItem(storage,encode(identity.secretKey))
  save()
 }
-function timed(register){
+function timed(register,ms=8500){
  return new Promise((resolve,reject)=>{
- const t=setTimeout(()=>reject(Error('Room unavailable')),8500)
+ const t=setTimeout(()=>reject(Error('Room unavailable')),ms)
  register(value=>{clearTimeout(t);resolve(value)})
  })
 }
+// A host refresh loses the check-ins in flight. Retry those soon: two long waits
+// in a row would outlast the 15 s limit that ends voice.
+let answered=false
 async function remote(data){
  if(!identity)identify()
  await openSocket(data.code)
@@ -526,7 +537,8 @@ async function remote(data){
  }
  const id=crypto.randomUUID()
  try{
- const result=await timed(resolve=>{waiting={id,resolve};transmit(server,{id,data,at:Date.now()})})
+ const result=await timed(resolve=>{waiting={id,resolve};transmit(server,{id,data,at:Date.now()})},answered&&data.op==='poll'?4000:8500)
+ answered=true
  if(!result.error)localStorage.setItem(pin(data.code),server)
  return result
  }finally{waiting=null}
@@ -568,10 +580,21 @@ request.sendVoice=(to,signal)=>{
  if(socket?.readyState===1&&to!==publicId)transmit(to,{signal})
 }
 // Batch at most five individually encrypted frames into a single socket write.
-// Discard stale audio rather than delaying game actions on a congested socket.
+// Discard audio once about 120 ms is queued, so a slow uplink cannot build up a delay.
 request.sendAudio=frames=>{
- if(!frames.length||socket?.readyState!==1||socket.bufferedAmount>24000)return
- send({audio:frames.map(({to,signal})=>seal(to,{signal}))})
+ if(!frames.length||socket?.readyState!==1)return
+ const message=JSON.stringify({audio:frames.map(({to,signal})=>seal(to,{signal}))})
+ if(socket.bufferedAmount<3*message.length)socket.send(message)
+}
+// The same sealed envelope can travel through another player, who cannot open it.
+request.sealVoice=(to,signal)=>JSON.stringify(seal(to,{signal}))
+request.openVoice=(m,via)=>{
+ if(m.to!==publicId)return false
+ try{
+  const plain=request.acceptVoice?.(m.from)&&nacl.box.open(bytes(m.box),bytes(m.n),bytes(m.from),identity.secretKey)
+  if(plain)request.onVoice?.(m.from,JSON.parse(new TextDecoder().decode(plain)).signal,via)
+ }catch{}
+ return true
 }
 return request
 })()

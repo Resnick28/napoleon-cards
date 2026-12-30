@@ -114,19 +114,39 @@ function decodeVoice(ctx,link,format,bytes,play,fallback){
   if(link.decoder.decodeQueueSize<4)link.decoder.decode(new EncodedAudioChunk({type:'key',timestamp:link.lastSeq*40000,data:bytes}))
  }catch{fallback()}
 }
+// Frames chain back to back, so one network stall would delay everything after it.
+// "early" is the least time a frame waited in the queue over the last 0.6 s, which
+// is delay we can remove. Play up to 6% faster until it is gone. Returns the start time.
+function scheduleVoice(link,now,duration){
+ const lead=link.next-now
+ if(lead>.16)return null
+ // Start quickly on steady connections and add a cushion after each underrun.
+ if(!link.next||lead<-.2){link.cushion=.03;link.rate=1}
+ else if(lead<0){link.cushion=Math.min(.08,link.cushion+.012);link.rate=1}
+ if(!(lead>0)){link.early=Infinity;link.count=0}
+ else{
+  link.early=Math.min(link.early,lead)
+  if(++link.count===15){
+   if(link.rate===1)link.cushion=Math.max(.02,link.cushion-.002)
+   const spare=link.early-link.cushion
+   link.rate=spare>.004?1+Math.min(.06,spare/(15*duration)):1
+   link.early=Infinity
+   link.count=0
+  }
+ }
+ const start=lead>0?link.next:now+link.cushion
+ link.next=start+duration/link.rate
+ return start
+}
 function playVoice(ctx,link,buffer){
  const now=ctx.currentTime
- if(ctx.state!=='running'||link.next>now+.16)return
+ if(ctx.state!=='running')return
+ const start=scheduleVoice(link,now,buffer.duration)
+ if(start===null)return
  const player=ctx.createBufferSource()
  player.buffer=buffer
+ player.playbackRate.value=link.rate
  player.connect(link.output)
- // Start quickly on steady connections. Increase the cushion after a short
- // underrun, then reduce it again after a pause in speech.
- const gap=now-link.next
- if(!link.next||gap>.2)link.cushion=.035
- else if(gap>0)link.cushion=Math.min(.08,link.cushion+.012)
- const start=link.next>now?link.next:now+link.cushion
  player.start(start)
- link.next=start+buffer.duration
  if(buffer.getChannelData(0).some(v=>Math.abs(v)>.02))link.until=Date.now()+1000*(link.next-now)+200
 }
