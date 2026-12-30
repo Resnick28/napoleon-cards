@@ -22,7 +22,7 @@ function fillBots(ps){
 function deal(r){
  const deck=Array.from({length:48},(_,i)=>i)
  for(const p of r.ps)p.hand=Array.from({length:8},()=>deck.splice(randomInt(deck.length),1)[0])
- Object.assign(r,{phase:'play',pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{}})
+ Object.assign(r,{phase:'play',pending:null,lastReply:null,turn:randomInt(6),sets:Array(8).fill(null),log:[],known:{},miss:{},minimum:{},requests:{},steps:0,stale:0})
  log(r,r.ps[r.turn].name+' starts the round.')
 }
 function ask(r,i,j,c){
@@ -41,13 +41,22 @@ function answer(r,who,id,yes){
  check(yes===(k>=0),'Check your cards and answer again.')
  r.pending=null
  r.lastReply={...q,yes}
+ r.minimum??={};r.requests??={}
+ const asker=group(c)+':'+i,responder=group(c)+':'+j,asked=c+':'+j
+ r.minimum[asker]=Math.max(1,r.minimum[asker]||0)+Number(yes)
+ if(yes)r.minimum[responder]=Math.max(0,(r.minimum[responder]||0)-1)
+ r.steps=(r.steps||0)+1
+ r.stale=(r.known[c]!=null||r.miss[asked])?(r.stale||0)+1:0
+ r.requests[asked]=(r.requests[asked]||0)+1
+ r.miss[c+':'+i]=true
  if(k>=0){b.hand.splice(k,1);a.hand.push(c);r.known[c]=i}
  else{r.turn=j;r.miss[c+':'+j]=true}
  log(r,a.name+' asked '+b.name+' for '+card(c)+(k<0?' — no.':' — yes!'))
 }
-function claim(r,i,g,owners){
- check(Number.isInteger(g)&&r.sets[g]===null&&Array.isArray(owners)&&owners.length===6&&owners.every(x=>Number.isInteger(x)&&r.ps[x]&&x%2===i%2))
- const ok=six(g).every((c,k)=>r.ps[owners[k]].hand.includes(c))
+function claim(r,i,g){
+ check(Number.isInteger(g)&&r.sets[g]===null&&r.ps[i].hand.some(c=>group(c)===g),'Declare a set you hold a card from.')
+ const ok=six(g).every(c=>r.ps.some((p,j)=>j%2===i%2&&p.hand.includes(c)))
+ r.stale=r.steps=0
  const winner=r.sets[g]=ok?i%2:1-i%2
  for(const p of r.ps)p.hand=p.hand.filter(x=>group(x)!==g)
  log(r,r.ps[i].name+(ok?' claimed ':' misdeclared ')+setName(g)+' — '+teams[winner]+' scores.')
@@ -57,30 +66,94 @@ function claim(r,i,g,owners){
  r.turn=active.find(j=>j%2===r.turn%2)??active[0]
  }
 }
+// Only the acting bot's own cards and observations visible at the table enter this function.
+function decide({me,hand,counts,sets,known,miss,minimum,requests,stale,steps,active}){
+ const seats=six(0),ally=j=>j%2===me%2
+ const groups=sets.flatMap((v,g)=>v===null?[g]:[])
+ const cards=groups.flatMap(six),possible={}
+ for(const c of cards){
+  possible[c]=hand.includes(c)?[me]:known[c]!=null?[known[c]]:
+   seats.filter(j=>j!==me&&counts[j]>0&&!miss[c+':'+j])
+ }
+ // A full hand excludes further cards. A player with N slots and N options must own all N.
+ // An ask also proves at least one card in that set, adjusted for later transfers.
+ let changed=true
+ while(changed){
+  changed=false
+  for(const j of seats){
+   const options=cards.filter(c=>possible[c].includes(j))
+   const fixed=options.filter(c=>possible[c].length===1)
+   for(const c of options)if(possible[c].length>1){
+    if(fixed.length===counts[j]){possible[c]=possible[c].filter(x=>x!==j);changed=true}
+    else if(options.length===counts[j]){possible[c]=[j];changed=true}
+   }
+   for(const g of groups){
+    const min=minimum[g+':'+j]
+    if(!min)continue
+    const pool=six(g).filter(c=>possible[c].includes(j))
+    if(pool.length===min)for(const c of pool)if(possible[c].length>1){possible[c]=[j];changed=true}
+   }
+  }
+ }
+ for(const g of groups){
+  const pool=six(g).map(c=>possible[c])
+  if(hand.some(c=>group(c)===g)&&pool.every(a=>a.length&&a.every(ally)))return {g,sure:true}
+ }
+ if(!active)return
+ const slots=counts.slice()
+ for(const c of cards)if(possible[c].length===1)slots[possible[c][0]]--
+ const moves=[],fallback=[]
+ for(const g of new Set(hand.map(group))){
+  const held=six(g).filter(c=>possible[c].every(ally)).length
+  for(const c of six(g))if(!hand.includes(c)){
+   for(const j of seats)if(!ally(j)&&counts[j]){
+    const times=requests[c+':'+j]||0
+    fallback.push({j,c,score:-times+Math.random()})
+    if(!possible[c].includes(j))continue
+    const score=(possible[c].length===1?6:3/possible[c].length)+held*.5+
+     (minimum[g+':'+j]||0)*.3-4*times+Math.random()*.25
+    moves.push({j,c,score})
+   }
+  }
+ }
+ const best=a=>a.sort((x,y)=>y.score-x.score)[0]
+ if(moves.length&&stale<5&&steps<24)return best(moves)
+ // Estimate team possession using the remaining slots, without naming owners.
+ let guess
+ for(const g of new Set(hand.map(group))){
+  if(seats.some(j=>!ally(j)&&minimum[g+':'+j]))continue
+  let score=1
+  for(const c of six(g)){
+   const choices=possible[c]
+   if(choices.every(ally))continue
+   if(!choices.some(ally)){score=0;break}
+   const weight=ids=>ids.reduce((n,j)=>n+slots[j],0)
+   score*=weight(choices.filter(ally))/weight(choices)
+  }
+  if(score>0&&(!guess||score>guess.score))guess={g,score}
+ }
+ if(guess&&(!moves.length||guess.score>=.2||stale>=9||steps>=32))return guess
+ return best(moves.length?moves:fallback)
+}
 function think(r){
  if(r.pending){
- const {j,c,id}=r.pending
- if(r.ps[j].bot)answer(r,j,id,r.ps[j].hand.includes(c))
- return
+  const {j,c,id}=r.pending
+  if(r.ps[j].bot)answer(r,j,id,r.ps[j].hand.includes(c))
+  return
  }
- const i=r.turn,p=r.ps[i],targets=six(0).filter(j=>j%2!==i%2&&r.ps[j].hand.length)
- for(const j of six(0).filter(j=>r.ps[j].bot)){
- for(let g=0;g<8;g++)if(r.sets[g]===null){
- const owners=six(g).map(c=>r.ps[j].hand.includes(c)?j:r.known[c])
- if(owners.every(x=>x%2===j%2))return claim(r,j,g,owners)
- }}
- if(!p.bot)return
- if(!targets.length){
- const g=r.sets.indexOf(null)
- return claim(r,i,g,six(g).map(c=>r.ps.findIndex(a=>a.hand.includes(c))))
+ const counts=r.ps.map(p=>p.hand.length)
+ const {sets,known,miss,minimum={},requests={},stale=0,steps=0}=r
+ // Let certain declarations take priority over a speculative one.
+ let play
+ for(const me of six(0))if(r.ps[me].bot){
+  const decision=decide({me,hand:r.ps[me].hand,counts,sets,known,miss,minimum,requests,stale,steps,active:me===r.turn})
+  if(decision?.sure)return claim(r,me,decision.g)
+  if(me===r.turn)play=decision
  }
- const choices=p.hand.flatMap(c=>six(group(c))).filter(c=>!p.hand.includes(c)).flatMap(c=>targets.map(j=>[j,c]))
- if(!choices.length){const g=group(p.hand[0]);return claim(r,i,g,six(g).map(()=>i))}
- const certain=choices.filter(([j,c])=>r.known[c]===j)
- const possible=choices.filter(([j,c])=>r.known[c]==null&&!r.miss[c+':'+j])
- ask(r,i,...pick(certain.length?certain:possible.length?possible:choices))
+ if(play?.g!=null)return claim(r,r.turn,play.g)
+ if(play)ask(r,r.turn,play.j,play.c)
 }
-function action({op,code,key,name,j,c,g,owners,practice,id,yes}){
+function action({op,code,key,name,j,c,g,practice,id,yes}){
  if(op==='create'){
  check(rooms.size<1500,'Table limit reached.')
  do{code=Array.from({length:6},()=>pick('ABCDEFGHJKLMNPQRSTUVWXYZ23456789')).join('')}while(rooms.has(code))
@@ -123,9 +196,9 @@ function action({op,code,key,name,j,c,g,owners,practice,id,yes}){
  if(op==='ask'||op==='claim'){
  check(!r.pending,'Wait for the answer before the next move.')
  check(r.phase==='play','Round ended.')
- if(op==='ask')ask(r,i,j,c);else claim(r,i,g,owners)
+ if(op==='ask')ask(r,i,j,c);else claim(r,i,g)
  }
- return {code,key,i,phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets,log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
+ return {code,key,i,phase:r.phase,turn:r.turn,pending:r.pending,lastReply:r.lastReply,sets:r.sets?.slice(),log:r.log,hand:ps[i].hand,ps:ps.map(p=>({name:p.name,bot:p.bot,away:away(p),count:p.hand.length}))}
 }
 setInterval(()=>{for(const r of rooms.values()){
  if(Date.now()-r.seen>6*3600000)rooms.delete(r.code)

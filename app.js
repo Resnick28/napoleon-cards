@@ -18,8 +18,8 @@ $('#rules').onclick=()=>popup('How to play',`
 <p>The host can fill empty seats with bots before dealing. Remove a bot with × to make room for a friend.</p><p>Two teams of three sit in alternating seats. Each player gets eight cards. The four sevens sit out.</p>
 <p><strong>Eight sets</strong> · Each suit splits into A, 2, 3, 4, 5, 6 and 8, 9, 10, J, Q, K.</p>
 <p><strong>Ask</strong> · Pick an opponent with cards and request a card you lack. You must hold another card in its set. Everyone sees the request. The selected player must tap Yes or No to confirm what’s in their hand. A hit transfers the card and you ask again. On a miss, the opponent takes the turn.</p>
-<p><strong>Declare</strong> · Between requests, name who on your team holds each of the six cards in a set. Get all six right to score a point. A mistake gives the other team the point. The set leaves play.</p>
-<p><strong>Bots</strong> · Bots remember hits and misses. When a bot has the turn and the other team has no cards, the game can automatically place the remaining cards for it.</p><p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
+<p><strong>Declare</strong> · Between requests, choose a set you hold a card from. If your team holds all six cards together, you score one point. Otherwise the other team scores. The set leaves play.</p>
+<p><strong>Bots</strong> · Bots use their own cards, public requests, replies and hand sizes. They may risk a declaration when play stalls.</p><p>Empty hands skip turns. If nobody on the other team has cards, declare the remaining sets. Most sets wins. A 4–4 split is a draw.</p>`)
 $('#brand').onclick=()=>s?leave():location.assign(location.pathname)
 function ace(sym){
  return `<div class=ace><b>A<br>${sym}</b><svg viewBox="0 0 100 100">${sym==='♠'?`<path fill="currentColor" d="M50 2C35 26 5 36 5 58C5 83 34 89 46 69Q45 86 31 95H69Q55 86 54 69C66 89 95 83 95 58C95 36 65 26 50 2"/>
@@ -88,7 +88,7 @@ function render(){
  <div class=grid>${[4,3,2,5,0,1].map(offset=>{const j=(i+offset)%6,p=ps[j];return `<div id="seat${j}" class="seat ${color(j)} ${!done&&turn===j?'active':''} ${q?.j===j?'answering':''}">${!done&&turn===j?'<b class=badge>'+(mine?'Your turn':'Asking')+'</b>':q?.j===j?'<b class=badge>Answering</b>':''}${nameOf(j)}<small>${team(j)} · ${p.count} cards</small>${host&&p.away?`<button class=link onclick="replaceSeat(${j})">Replace with bot</button>`:''}</div>`}).join('')}</div>
  <div class="panel table"><h2 id=status aria-live=polite>${q?esc(ps[q.i].name)+' asks '+esc(ps[q.j].name):done?a===b?'Draw!':team(a>b?0:1)+' wins!':mine?available?'Your turn':'Declare a set':esc(ps[turn].name)+'’s turn'}</h2>
  ${q?`<div class=waiting>${tile(q.c)}<div>Do you have the ${card(q.c)}?<br><strong>Waiting for ${esc(ps[q.j].name)}…</strong></div></div>`:`<p>${esc(log[0])}</p>`}
- ${q?'':done?host?`<button class=primary onclick="api('start')">Play again</button>`:'Waiting for the host to deal again.':`<button class=primary onclick="requestCard()" ${mine&&available?'':'disabled'}>Ask for a card</button> <button onclick="declareSet()">Declare set</button>`}</div>
+ ${q?'':done?host?`<button class=primary onclick="api('start')">Play again</button>`:'Waiting for the host to deal again.':`<button class=primary onclick="requestCard()" ${mine&&available?'':'disabled'}>Ask for a card</button> <button ${hand.length?"":"disabled"} onclick="declareSet()">Declare set</button>`}</div>
  ${done?'':`<p>Your hand · ${hand.length}</p><div class="hand mine">${hand.slice().sort((x,y)=>x-y).map(c=>tile(c)).join('')||'No cards left'}</div>`}
  <div class=history>${sets.map((x,g)=>x===null?'':`<span class=${color(x)}>${setName(g)} · ${team(x)}</span> `).join('')}
  <details ${opened?'open':''}><summary>Recent moves</summary>${log.map(esc).join('<br>')}</details></div>
@@ -96,6 +96,10 @@ function render(){
 }
 function showMove(prev){
  const q=s.pending,reply=s.lastReply
+ if(prev?.phase==='play'&&prev.sets&&s.sets?.some((v,k)=>v!==null&&prev.sets[k]===null)){
+  d.close()
+  announce(s.log[0])
+ }
  if(q){
   if(q.id!==prev?.pending?.id)d.close()
   if(q.j===s.i&&!d.open){
@@ -162,14 +166,20 @@ function requestCard(){
  <p>Tap a missing card to ask for it.</p>${s.sets.map((x,g)=>s.hand.some(c=>group(c)===g)?`<div class=hand>${six(g).filter(c=>!s.hand.includes(c)).map(c=>tile(c,`onclick="api('ask',{j:+$('#target').value,c:${c}})"`)).join('')}</div>`:'').join('')}`)
 }
 function declareSet(){
- popup('Declare set',`<select id=group onchange="owners()">${s.sets.map((x,g)=>x===null?`<option value=${g}>${setName(g)}</option>`:'').join('')}</select><p>A wrong declaration awards the other team a point.</p><form></form>`)
- owners()
+ const held=[...new Set(s.hand.map(group))].sort((a,b)=>a-b)
+ if(!held.length)return
+ popup('Declare set',`<form><label>Choose a set from your hand<select id=group onchange="previewSet()">${held.map(g=>`<option value=${g}>${setName(g)}</option>`).join('')}</select></label>
+ <div id=preview></div>
+ <div>If <strong>${team(s.i)}</strong> holds all six cards together, your team scores. Otherwise <strong>${team(1-s.i%2)}</strong> scores.</div>
+ <button class=primary>Confirm declaration</button></form>`)
+ previewSet()
+ $('form').onsubmit=e=>{e.preventDefault();api('claim',{g:+$('#group').value})}
 }
-function owners(){
+function previewSet(){
  const g=+$('#group').value
- $('form').innerHTML=six(g).map(c=>`<label class=row>${tile(c)}<select required>${s.hand.includes(c)?`<option value=${s.i}>You</option>`:'<option value="">Choose player</option>'+s.ps.map((p,j)=>j!==s.i&&j%2===s.i%2&&p.count?`<option value=${j}>${esc(p.name)}</option>`:'').join('')}</select></label>`).join('')+'<button class=primary>Confirm declaration</button>'
- $('form').onsubmit=e=>{e.preventDefault();api('claim',{g,owners:[...document.querySelectorAll('form select')].map(el=>+el.value)})}
+ $('#preview').innerHTML=`Your cards in this set<div class=hand>${six(g).filter(c=>s.hand.includes(c)).map(c=>tile(c)).join('')}</div>`
 }
+
 home()
 const code=roomCode()
 if(code){const key=localStorage['seat'+code];if(key)api('poll',{code,key});else entry('join',code)}
